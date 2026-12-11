@@ -4,7 +4,7 @@
 
 ## Запуск
 
-1. Скачайте `Tupilka.exe` из [релизов](https://github.com/Nihaochingiz/tupilka-cpp/releases/latest).
+1. Скачайте файл .exe из [релизов](https://github.com/Nihaochingiz/tupilka-cpp/releases/latest).
 2. Запустите файл на Windows 10 или Windows 11 x64.
 3. Выберите число игроков, темы, имена и время на ответ от 5 до 180 секунд.
 

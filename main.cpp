@@ -12,6 +12,7 @@ using namespace std::chrono_literals;
 namespace {
 enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Fullscreen, OpenTopics, ApplyTopics, AllTopics, Answer = 200, Combo = 300, PlayerCount, TopicList };
 constexpr int MaxPlayers = 4;
+constexpr int AppIconResource = 1;
 constexpr int UpdatePlayers = WM_APP + 1;
 constexpr int LayoutWidth = 880;
 constexpr int LayoutHeight = 626;
@@ -127,6 +128,16 @@ struct App {
         }
         for (auto font : retired) if (font) DeleteObject(font);
         InvalidateRect(window, nullptr, FALSE);
+    }
+
+    void set_window_icons(UINT dpi) const {
+        const auto icon = MAKEINTRESOURCEW(AppIconResource);
+        const auto large = LoadImageW(instance, icon, IMAGE_ICON, GetSystemMetricsForDpi(SM_CXICON, dpi),
+                                      GetSystemMetricsForDpi(SM_CYICON, dpi), LR_SHARED);
+        const auto small = LoadImageW(instance, icon, IMAGE_ICON, GetSystemMetricsForDpi(SM_CXSMICON, dpi),
+                                      GetSystemMetricsForDpi(SM_CYSMICON, dpi), LR_SHARED);
+        if (large) SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(large));
+        if (small) SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small));
     }
 
     void toggle_fullscreen() {
@@ -748,6 +759,7 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (app && msg == WM_DPICHANGED) {
+            app->set_window_icons(LOWORD(w));
             MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
             const auto suggested = *reinterpret_cast<const RECT*>(l);
             const auto screen = MonitorFromRect(&suggested, MONITOR_DEFAULTTONEAREST);
@@ -808,7 +820,7 @@ void make_window(App& app) {
     type.cbSize = sizeof(type);
     type.lpfnWndProc = procedure;
     type.hInstance = app.instance;
-    const auto icon = MAKEINTRESOURCEW(100);
+    const auto icon = MAKEINTRESOURCEW(AppIconResource);
     type.hIcon = LoadIconW(app.instance, icon);
     type.hIconSm = static_cast<HICON>(LoadImageW(app.instance, icon, IMAGE_ICON,
         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
@@ -829,6 +841,7 @@ void make_window(App& app) {
         throw std::runtime_error("Create window");
     RECT client{};
     GetClientRect(app.window, &client);
+    app.set_window_icons(GetDpiForWindow(app.window));
     app.layout(client.right, client.bottom);
     app.setup();
 }
@@ -838,7 +851,9 @@ int self_test(HINSTANCE instance) {
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
     if (app.bank.size() != 164) return 2;
-    if (!GetClassLongPtrW(app.window, GCLP_HICON) || !GetClassLongPtrW(app.window, GCLP_HICONSM)) return 23;
+    if (!GetClassLongPtrW(app.window, GCLP_HICON) || !GetClassLongPtrW(app.window, GCLP_HICONSM) ||
+        !SendMessageW(app.window, WM_GETICON, ICON_BIG, 0) ||
+        !SendMessageW(app.window, WM_GETICON, ICON_SMALL, 0)) return 23;
     if (!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(app.window), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
         return 11;
     auto first_font = app.assets.font(theme::Text::Title);
