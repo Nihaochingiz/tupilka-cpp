@@ -9,7 +9,14 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 namespace {
-enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Answer = 200 };
+enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Answer = 200, Combo = 300, PlayerCount };
+constexpr int MaxPlayers = 4;
+constexpr int UpdatePlayers = WM_APP + 1;
+constexpr std::array<const wchar_t*, MaxPlayers> Keys{L"QWER", L"UIOP", L"ASDF", L"JKL;"};
+constexpr std::array<int, MaxPlayers> Scans{0x10, 0x16, 0x1e, 0x24};
+constexpr std::array<COLORREF, MaxPlayers> PlayerInk{theme::Deep, theme::Rose, RGB(8, 109, 91), RGB(149, 77, 12)};
+constexpr std::array<COLORREF, MaxPlayers> PlayerTint{theme::Soft, theme::Pink, RGB(229, 248, 239), RGB(255, 242, 222)};
+constexpr std::array<COLORREF, MaxPlayers> PlayerLine{theme::Line, RGB(236, 206, 225), RGB(184, 225, 214), RGB(237, 211, 176)};
 enum class Page { Setup, Editor, Playing, Review, Done };
 
 struct Card {
@@ -45,12 +52,13 @@ struct App {
     std::vector<Label> labels;
     std::vector<std::wstring> categories;
     std::array<HWND, 6> fields{};
-    std::array<std::wstring, 2> names{};
-    std::array<int, 2> answers{-1, -1}, scores{};
-    std::array<size_t, 2> status{};
-    std::array<std::array<HWND, 4>, 2> buttons{};
+    std::array<std::wstring, MaxPlayers> names{};
+    std::array<int, MaxPlayers> answers{}, scores{};
+    int player_count = 2;
+    std::array<size_t, MaxPlayers> status{};
+    std::array<std::array<HWND, 4>, MaxPlayers> buttons{};
     std::mt19937 random{std::random_device{}()};
-    HWND timer_field{}, topic_box{}, correct_box{};
+    HWND timer_field{}, topic_box{}, correct_box{}, count_box{};
     size_t clock_label{};
     Page page = Page::Setup;
     Clock::time_point deadline{};
@@ -147,12 +155,12 @@ struct App {
             fill = theme::Soft;
             ink = theme::Deep;
         }
-        if (id >= Answer && id < Answer + 8) {
+        if (id >= Answer && id < Answer + MaxPlayers * 4) {
             unsigned side = (id - Answer) / 4;
             int choice = static_cast<int>((id - Answer) % 4);
-            fill = side ? theme::Pink : theme::Input;
-            ink = side ? theme::Rose : theme::Deep;
-            border = side ? RGB(236, 206, 225) : theme::Line;
+            fill = PlayerTint[side];
+            ink = PlayerInk[side];
+            border = PlayerLine[side];
             if (page == Page::Review && choice == match[round].correct) {
                 fill = theme::Mint;
                 ink = theme::Green;
@@ -182,9 +190,9 @@ struct App {
         auto caption = value(item.hwndItem);
         rect = item.rcItem;
         InflateRect(&rect, -11, 0);
-        const bool isAnswer = id >= Answer && id < Answer + 8;
+        const bool isAnswer = id >= Answer && id < Answer + MaxPlayers * 4;
         UINT flags = isAnswer ? DT_LEFT | DT_WORDBREAK : DT_CENTER | DT_SINGLELINE;
-        auto font = isAnswer && caption.size() > 65 ? theme::Text::Caption : theme::Text::Strong;
+        auto font = isAnswer && caption.size() > (player_count > 2 ? 42u : 65u) ? theme::Text::Caption : theme::Text::Strong;
         const auto height = theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags | DT_CALCRECT);
         rect.top += std::max<LONG>(0, (rect.bottom - rect.top - height) / 2);
         theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags);
@@ -233,8 +241,8 @@ struct App {
         return 0;
     }
 
-    HWND combo(int x, int y, int w) {
-        auto control = add(L"COMBOBOX", L"", x, y, w, 220, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 300);
+    HWND combo(int x, int y, int w, int id = Combo) {
+        auto control = add(L"COMBOBOX", L"", x, y, w, 220, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, id);
         SendMessageW(control, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 32);
         SetWindowSubclass(control, combo_paint, 1, reinterpret_cast<DWORD_PTR>(&assets));
         return control;
@@ -259,19 +267,17 @@ struct App {
 
     void setup() {
         clear(Page::Setup);
-        SetWindowTextW(window, L"Tupilka — викторина для двоих");
-        title(L"Tupilka", L"Викторина для двоих на одном экране");
-        card(26, 158, 398, 116);
-        card(448, 158, 406, 116);
-        label(L"Левый игрок  ·  Q W E R", 48, 177, 357, 24, theme::Text::Strong, theme::Deep);
-        label(L"Правый игрок  ·  U I O P", 470, 177, 357, 24, theme::Text::Strong, theme::Rose);
-        fields[0] = edit(names[0].empty() ? L"Игрок 1" : names[0], 24, 48, 215, 354);
-        fields[1] = edit(names[1].empty() ? L"Игрок 2" : names[1], 24, 470, 215, 362);
-        card(26, 292, 828, 238);
-        label(L"Настройки матча", 48, 311, 780, 34, theme::Text::Heading);
-        label(L"Тема", 48, 359, 455, 23, theme::Text::Strong);
-        label(L"Время на ответ, секунды", 544, 359, 280, 23, theme::Text::Strong);
-        topic_box = combo(48, 383, 453);
+        SetWindowTextW(window, L"Tupilka — викторина");
+        title(L"Tupilka", L"Викторина для одного–четырёх игроков на одном экране");
+        card(26, 155, 828, 407);
+        label(L"Настройки матча", 48, 172, 780, 34, theme::Text::Heading);
+        label(L"Игроков", 48, 223, 125, 23, theme::Text::Strong);
+        label(L"Тема", 197, 223, 375, 23, theme::Text::Strong);
+        label(L"Время на ответ, секунды", 604, 223, 225, 23, theme::Text::Strong);
+        count_box = combo(48, 247, 126, PlayerCount);
+        for (int i = 1; i <= MaxPlayers; ++i) option(count_box, std::to_wstring(i));
+        SendMessageW(count_box, CB_SETCURSEL, player_count - 1, 0);
+        topic_box = combo(197, 247, 384);
         option(topic_box, L"Все темы · " + std::to_wstring(bank.size()));
         std::set<std::wstring> unique;
         for (const auto& question : bank) unique.insert(question.category);
@@ -282,14 +288,42 @@ struct App {
             if (categories[i] == topic) selected = static_cast<int>(i + 1);
         }
         SendMessageW(topic_box, CB_SETCURSEL, selected, 0);
-        timer_field = edit(std::to_wstring(seconds), 3, 544, 383, 288, ES_NUMBER);
-        label(L"От 5 до 180 секунд", 544, 424, 288, 20, theme::Text::Caption, theme::Muted);
-        button(L"Начать матч", Start, 48, 464, 238, 45);
-        button(L"Банк вопросов", Bank, 301, 464, 200, 45);
-        label(L"Enter или пробел — следующий раунд после показа ответа", 48, 552, 780, 24,
+        timer_field = edit(std::to_wstring(seconds), 3, 604, 247, 228, ES_NUMBER);
+        label(L"От 5 до 180 секунд", 604, 288, 228, 19, theme::Text::Caption, theme::Muted);
+        for (int i = 0; i < player_count; ++i) {
+            int x = i % 2 ? 450 : 48;
+            int y = 316 + (i / 2) * 70;
+            std::wstring keys;
+            for (const auto* key = Keys[i]; *key; ++key) {
+                if (!keys.empty()) keys += L" ";
+                keys += *key;
+            }
+            auto name = L"Игрок " + std::to_wstring(i + 1);
+            label(name + L"  ·  " + keys, x, y, 380, 23, theme::Text::Strong, PlayerInk[i]);
+            fields[i] = edit(names[i].empty() ? name : names[i], 24, x, y + 24, 382);
+        }
+        button(L"Начать матч", Start, 48, 492, 238, 45);
+        button(L"Банк вопросов", Bank, 301, 492, 200, 45);
+        label(L"Enter или пробел — следующий раунд после показа ответа", 48, 581, 780, 24,
               theme::Text::Caption, theme::Muted);
-        SetFocus(fields[0]);
+        SetFocus(count_box);
     }
+
+    void update_players() {
+        if (page != Page::Setup) return;
+        auto requested = SendMessageW(count_box, CB_GETCURSEL, 0, 0) + 1;
+        if (requested < 1 || requested > MaxPlayers || requested == player_count) return;
+        for (int i = 0; i < player_count; ++i) names[i] = value(fields[i]);
+        const auto duration = value(timer_field);
+        auto selected = SendMessageW(topic_box, CB_GETCURSEL, 0, 0);
+        topic = selected > 0 ? categories.at(selected - 1) : L"";
+        player_count = static_cast<int>(requested);
+        setup();
+        SetWindowTextW(timer_field, duration.c_str());
+    }
+
+    int panel_width() const { return player_count == 1 ? 540 : (828 - 16 * (player_count - 1)) / player_count; }
+    int panel_x(int player) const { return player_count == 1 ? 170 : 26 + player * (panel_width() + 16); }
 
     void editor() {
         clear(Page::Editor);
@@ -367,12 +401,13 @@ struct App {
             message(L"Введите время от 5 до 180 секунд.", MB_ICONWARNING);
             return;
         }
-        auto first = value(fields[0]), second = value(fields[1]);
-        if (first.empty() || second.empty()) {
-            message(L"Введите оба имени игроков.", MB_ICONWARNING);
-            return;
+        for (int i = 0; i < player_count; ++i) {
+            names[i] = value(fields[i]);
+            if (names[i].empty()) {
+                message(L"Введите имена всех игроков.", MB_ICONWARNING);
+                return;
+            }
         }
-        names = {first, second};
         seconds = std::stoi(duration);
         auto selected = SendMessageW(topic_box, CB_GETCURSEL, 0, 0);
         topic = selected > 0 ? categories.at(selected - 1) : L"";
@@ -387,7 +422,7 @@ struct App {
     }
 
     void play() {
-        answers = {-1, -1};
+        answers.fill(-1);
         deadline = Clock::now() + std::chrono::seconds(seconds);
         show_question(false);
     }
@@ -403,22 +438,21 @@ struct App {
               theme::Ink, DT_CENTER | DT_WORDBREAK);
         clock_label = label(review ? L"Правильный ответ: " + q.choices[q.correct] : L"", 53, 147, 774, 38,
                             theme::Text::Strong, review ? theme::Green : theme::Deep, DT_CENTER | DT_WORDBREAK);
-        constexpr const wchar_t* keys[] = {L"QWER", L"UIOP"};
-        for (int side = 0; side < 2; ++side) {
-            int x = side ? 450 : 26;
-            auto color = side ? theme::Rose : theme::Deep;
-            card(x, 220, 404, 308);
-            label(names[side], x + 19, 235, 254, 31, theme::Text::Heading, color, DT_SINGLELINE | DT_END_ELLIPSIS);
-            card(x + 287, 234, 98, 31, side ? theme::Pink : theme::Soft, CLR_INVALID, 15);
-            label(std::to_wstring(scores[side]) + L" очков", x + 289, 241, 94, 20, theme::Text::Caption, color, DT_CENTER);
+        for (int side = 0; side < player_count; ++side) {
+            int x = panel_x(side);
+            int width = panel_width();
+            card(x, 220, width, 310);
+            label(names[side], x + 13, 233, width - 26, 31, theme::Text::Heading, PlayerInk[side], DT_SINGLELINE | DT_END_ELLIPSIS);
+            card(x + 13, 264, 96, 25, PlayerTint[side], CLR_INVALID, 12);
+            label(std::to_wstring(scores[side]) + L" очков", x + 13, 268, 96, 20, theme::Text::Caption, PlayerInk[side], DT_CENTER);
             auto text = review ? (answers[side] < 0 ? L"Время вышло" : answers[side] == q.correct ? L"Верно · +100" : L"Неверно")
                                : L"Выбирайте ответ";
-            status[side] = label(text, x + 20, 271, 364, 21, theme::Text::Caption, theme::Muted);
+            status[side] = label(text, x + 13, 293, width - 26, 21, theme::Text::Caption, theme::Muted);
             for (int n = 0; n < 4; ++n) {
-                std::wstring caption = std::wstring(1, keys[side][n]) + L"   " + q.choices[n];
+                std::wstring caption = std::wstring(1, Keys[side][n]) + L"   " + q.choices[n];
                 if (review && n == q.correct) caption = L"✓  " + caption;
                 else if (review && n == answers[side]) caption = L"×  " + caption;
-                buttons[side][n] = button(caption, Answer + side * 4 + n, x + 19, 294 + n * 55, 366, 49);
+                buttons[side][n] = button(caption, Answer + side * 4 + n, x + 12, 315 + n * 51, width - 24, 47);
             }
         }
         if (review) {
@@ -443,20 +477,20 @@ struct App {
     }
 
     void reveal() {
-        for (int side = 0; side < 2; ++side) {
+        for (int side = 0; side < player_count; ++side) {
             if (answers[side] == match[round].correct) scores[side] += 100;
         }
         show_question(true);
     }
 
     void answer(int side, int choice) {
-        if (page != Page::Playing || answers[side] >= 0) return;
+        if (page != Page::Playing || side >= player_count || answers[side] >= 0) return;
         if (Clock::now() >= deadline) {
             reveal();
             return;
         }
         answers[side] = choice;
-        if (answers[0] >= 0 && answers[1] >= 0) {
+        if (std::all_of(answers.begin(), answers.begin() + player_count, [](int answer) { return answer >= 0; })) {
             reveal();
         } else {
             update_label(status[side], L"Ответ принят");
@@ -473,15 +507,22 @@ struct App {
         clear(Page::Done);
         title(L"Итоги матча", L"Сыграйте ещё раз с новым набором вопросов");
         card(26, 160, 828, 233);
-        label(scores[0] == scores[1] ? L"Ничья" : L"Победитель — " + names[scores[0] > scores[1] ? 0 : 1],
-              52, 187, 776, 42, theme::Text::Heading, theme::Deep, DT_CENTER);
-        card(48, 248, 372, 112, theme::Soft, CLR_INVALID, 15);
-        card(460, 248, 372, 112, theme::Pink, CLR_INVALID, 15);
-        for (int side = 0; side < 2; ++side) {
-            int x = side ? 473 : 61;
-            auto color = side ? theme::Rose : theme::Deep;
-            label(names[side], x, 266, 346, 26, theme::Text::Strong, color, DT_CENTER);
-            label(std::to_wstring(scores[side]) + L" очков", x, 309, 346, 36, theme::Text::Heading, color, DT_CENTER);
+        auto highest = *std::max_element(scores.begin(), scores.begin() + player_count);
+        std::wstring leaders;
+        int ties = 0;
+        for (int i = 0; i < player_count; ++i) {
+            if (scores[i] != highest) continue;
+            if (ties++) leaders += L", ";
+            leaders += names[i];
+        }
+        auto heading = player_count == 1 ? L"Ваш результат" : (ties == 1 ? L"Победитель — " : L"Ничья · ") + leaders;
+        label(heading, 52, 179, 776, 63, theme::Text::Heading, theme::Deep, DT_CENTER | DT_WORDBREAK);
+        for (int side = 0; side < player_count; ++side) {
+            int x = panel_x(side);
+            int width = panel_width();
+            card(x + 11, 248, width - 22, 112, PlayerTint[side], CLR_INVALID, 15);
+            label(names[side], x + 16, 266, width - 32, 26, theme::Text::Strong, PlayerInk[side], DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            label(std::to_wstring(scores[side]) + L" очков", x + 16, 309, width - 32, 36, theme::Text::Heading, PlayerInk[side], DT_CENTER);
         }
         card(26, 414, 828, 72);
         button(L"Сыграть ещё", Again, 311, 427, 258, 46);
@@ -494,16 +535,20 @@ struct App {
             if (!repeat) next();
             return true;
         }
-        auto scan = (flags >> 16) & 255;
-        if (page == Page::Playing && ((scan >= 0x10 && scan <= 0x13) || (scan >= 0x16 && scan <= 0x19))) {
-            if (!repeat) answer(scan >= 0x16, static_cast<int>(scan - (scan >= 0x16 ? 0x16 : 0x10)));
-            return true;
+        if (page != Page::Playing) return false;
+        int scan = static_cast<int>((flags >> 16) & 255);
+        for (int side = 0; side < player_count; ++side) {
+            int choice = scan - Scans[side];
+            if (choice >= 0 && choice < 4) {
+                if (!repeat) answer(side, choice);
+                return true;
+            }
         }
         return false;
     }
 
     void command(int id) {
-        if (id >= Answer && id < Answer + 8) answer((id - Answer) / 4, (id - Answer) % 4);
+        if (id >= Answer && id < Answer + MaxPlayers * 4) answer((id - Answer) / 4, (id - Answer) % 4);
         switch (id) {
         case Start: start(); break;
         case Bank: editor(); break;
@@ -537,8 +582,14 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
         }
         if (app && msg == WM_PRINTCLIENT) { app->paint(reinterpret_cast<HDC>(w)); return 0; }
         if (app && msg == WM_ERASEBKGND) return 1;
-        if (app && msg == WM_COMMAND && LOWORD(w) == 300 && HIWORD(w) == CBN_SELCHANGE) {
-            InvalidateRect(reinterpret_cast<HWND>(l), nullptr, FALSE);
+        if (app && msg == UpdatePlayers) { app->update_players(); return 0; }
+        if (app && msg == WM_COMMAND && (LOWORD(w) == Combo || LOWORD(w) == PlayerCount)) {
+            auto control = reinterpret_cast<HWND>(l);
+            auto change = HIWORD(w) == CBN_SELCHANGE;
+            if (change) InvalidateRect(control, nullptr, FALSE);
+            if (LOWORD(w) == PlayerCount &&
+                (HIWORD(w) == CBN_SELENDOK || (change && !SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0))))
+                PostMessageW(window, UpdatePlayers, 0, 0);
             return 0;
         }
         if (app && msg == WM_DRAWITEM) {
@@ -591,20 +642,28 @@ int self_test(HINSTANCE instance) {
     if (stored.size() != 1 || stored[0].correct != 1 || stored[0].category != L"Тест") return 3;
     auto imported = parse(encode(L"Природа\tУ какого дерева есть жёлуди?\tБерёза\tДуб\tЕль\tРябина\t2\r\n"));
     if (app.append(imported) != 1 || app.append(imported) != 0) return 4;
-    app.setup();
-    SetWindowTextW(app.timer_field, L"7");
-    app.start();
-    if (app.match.size() != 30 || app.seconds != 7) return 5;
-    app.key('Q', 0x10L << 16);
-    app.key('U', 0x16L << 16);
-    if (app.page != Page::Review) return 6;
-    app.key(VK_RETURN, 0);
-    if (app.page != Page::Playing || app.round != 1) return 7;
-    app.deadline = Clock::now() - 1s;
-    app.tick();
-    if (app.page != Page::Review) return 8;
-    app.key(VK_SPACE, 0);
-    if (app.page != Page::Playing || app.round != 2) return 9;
+    for (int count = 1; count <= MaxPlayers; ++count) {
+        app.setup();
+        SendMessageW(app.count_box, CB_SETCURSEL, count - 1, 0);
+        app.update_players();
+        SetWindowTextW(app.timer_field, L"7");
+        app.start();
+        if (app.match.size() != 30 || app.seconds != 7 || app.player_count != count) return 5;
+        auto correct = app.match[0].correct;
+        for (int side = 0; side < count; ++side) {
+            if (app.page != Page::Playing) return 6;
+            app.key(0, static_cast<LPARAM>(Scans[side] + correct) << 16);
+        }
+        if (app.page != Page::Review ||
+            !std::all_of(app.scores.begin(), app.scores.begin() + count, [](int score) { return score == 100; })) return 7;
+        app.key(VK_RETURN, 0);
+        if (app.page != Page::Playing || app.round != 1) return 8;
+        app.deadline = Clock::now() - 1s;
+        app.tick();
+        if (app.page != Page::Review) return 9;
+        app.key(VK_SPACE, 0);
+        if (app.page != Page::Playing || app.round != 2) return 10;
+    }
     DestroyWindow(app.window);
     std::filesystem::remove(app.path);
     std::filesystem::remove(folder);
