@@ -804,13 +804,18 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
 }
 
 void make_window(App& app) {
-    WNDCLASSW type{};
+    WNDCLASSEXW type{};
+    type.cbSize = sizeof(type);
     type.lpfnWndProc = procedure;
     type.hInstance = app.instance;
+    const auto icon = MAKEINTRESOURCEW(100);
+    type.hIcon = LoadIconW(app.instance, icon);
+    type.hIconSm = static_cast<HICON>(LoadImageW(app.instance, icon, IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
     type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     type.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     type.lpszClassName = L"Tupilka";
-    if (!RegisterClassW(&type)) throw std::runtime_error("Register window");
+    if (!RegisterClassExW(&type)) throw std::runtime_error("Register window");
     const auto dpi = GetDpiForSystem();
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
@@ -833,6 +838,7 @@ int self_test(HINSTANCE instance) {
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
     if (app.bank.size() != 164) return 2;
+    if (!GetClassLongPtrW(app.window, GCLP_HICON) || !GetClassLongPtrW(app.window, GCLP_HICONSM)) return 23;
     if (!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(app.window), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
         return 11;
     auto first_font = app.assets.font(theme::Text::Title);
