@@ -4,12 +4,13 @@
 #include <commdlg.h>
 #include <commctrl.h>
 #include <chrono>
+#include <map>
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 namespace {
-enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Fullscreen, Answer = 200, Combo = 300, PlayerCount };
+enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Fullscreen, OpenTopics, ApplyTopics, AllTopics, Answer = 200, Combo = 300, PlayerCount, TopicList };
 constexpr int MaxPlayers = 4;
 constexpr int UpdatePlayers = WM_APP + 1;
 constexpr int LayoutWidth = 880;
@@ -25,7 +26,7 @@ constexpr std::array<int, MaxPlayers> Scans{0x10, 0x16, 0x1e, 0x24};
 constexpr std::array<COLORREF, MaxPlayers> PlayerInk{theme::Deep, theme::Rose, RGB(8, 109, 91), RGB(149, 77, 12)};
 constexpr std::array<COLORREF, MaxPlayers> PlayerTint{theme::Soft, theme::Pink, RGB(229, 248, 239), RGB(255, 242, 222)};
 constexpr std::array<COLORREF, MaxPlayers> PlayerLine{theme::Line, RGB(236, 206, 225), RGB(184, 225, 214), RGB(237, 211, 176)};
-enum class Page { Setup, Editor, Playing, Review, Done };
+enum class Page { Setup, Topics, Editor, Playing, Review, Done };
 
 struct Card {
     RECT bounds;
@@ -67,6 +68,7 @@ struct App {
     std::vector<Card> cards;
     std::vector<Label> labels;
     std::vector<std::wstring> categories;
+    std::set<std::wstring> topic_selection;
     std::array<HWND, 6> fields{};
     std::array<std::wstring, MaxPlayers> names{};
     std::array<int, MaxPlayers> answers{}, scores{};
@@ -80,7 +82,7 @@ struct App {
     Clock::time_point deadline{};
     unsigned round = 0;
     int seconds = 20;
-    std::wstring topic;
+    std::wstring timer_draft = L"20";
     bool test = false;
 
     App(HINSTANCE handle, std::filesystem::path storage, bool quiet = false)
@@ -117,7 +119,7 @@ struct App {
         for (const auto& child : controls) {
             const auto rect = screen_rect(child.bounds);
             SendMessageW(child.handle, WM_SETFONT, reinterpret_cast<WPARAM>(assets.font(theme::Text::Body)), FALSE);
-            if (GetDlgCtrlID(child.handle) >= Combo) {
+            if (GetDlgCtrlID(child.handle) == Combo || GetDlgCtrlID(child.handle) == PlayerCount) {
                 SendMessageW(child.handle, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), assets.pixels(32));
                 SendMessageW(child.handle, CB_SETITEMHEIGHT, 0, assets.pixels(23));
             }
@@ -245,7 +247,7 @@ struct App {
     void draw_button(const DRAWITEMSTRUCT& item) const {
         COLORREF fill = theme::Violet, ink = theme::White, border = CLR_INVALID;
         auto id = item.CtlID;
-        if (id == Bank || id == Back || id == Import || id == Fullscreen) {
+        if (id == Bank || id == Back || id == Import || id == Fullscreen || id == OpenTopics || id == AllTopics) {
             fill = theme::Soft;
             ink = theme::Deep;
         }
@@ -370,23 +372,16 @@ struct App {
         card(26, 155, 828, 407);
         label(L"Настройки матча", 48, 172, 780, 34, theme::Text::Heading);
         label(L"Игроков", 48, 223, 125, 23, theme::Text::Strong);
-        label(L"Тема", 197, 223, 375, 23, theme::Text::Strong);
+        label(L"Темы матча", 197, 223, 375, 23, theme::Text::Strong);
         label(L"Время на ответ, секунды", 604, 223, 225, 23, theme::Text::Strong);
         count_box = combo(48, 247, 126, PlayerCount);
         for (int i = 1; i <= MaxPlayers; ++i) option(count_box, std::to_wstring(i));
         SendMessageW(count_box, CB_SETCURSEL, player_count - 1, 0);
-        topic_box = combo(197, 247, 384);
-        option(topic_box, L"Все темы · " + std::to_wstring(bank.size()));
-        std::set<std::wstring> unique;
-        for (const auto& question : bank) unique.insert(question.category);
-        categories.assign(unique.begin(), unique.end());
-        int selected = 0;
-        for (size_t i = 0; i < categories.size(); ++i) {
-            option(topic_box, categories[i]);
-            if (categories[i] == topic) selected = static_cast<int>(i + 1);
-        }
-        SendMessageW(topic_box, CB_SETCURSEL, selected, 0);
-        timer_field = edit(std::to_wstring(seconds), 3, 604, 247, 228, ES_NUMBER);
+        std::wstring topic_label = L"Все темы";
+        if (topic_selection.size() == 1) topic_label = *topic_selection.begin();
+        else if (!topic_selection.empty()) topic_label = L"Выбрано тем: " + std::to_wstring(topic_selection.size());
+        button(topic_label + L"   ▾", OpenTopics, 197, 246, 384, 40);
+        timer_field = edit(timer_draft, 3, 604, 247, 228, ES_NUMBER);
         label(L"От 5 до 180 секунд", 604, 288, 228, 19, theme::Text::Caption, theme::Muted);
         for (int i = 0; i < player_count; ++i) {
             int x = i % 2 ? 450 : 48;
@@ -408,17 +403,81 @@ struct App {
         SetFocus(count_box);
     }
 
+    void remember_setup() {
+        for (int i = 0; i < player_count; ++i) names[i] = value(fields[i]);
+        timer_draft = value(timer_field);
+    }
+
     void update_players() {
         if (page != Page::Setup) return;
         auto requested = SendMessageW(count_box, CB_GETCURSEL, 0, 0) + 1;
         if (requested < 1 || requested > MaxPlayers || requested == player_count) return;
-        for (int i = 0; i < player_count; ++i) names[i] = value(fields[i]);
-        const auto duration = value(timer_field);
-        auto selected = SendMessageW(topic_box, CB_GETCURSEL, 0, 0);
-        topic = selected > 0 ? categories.at(selected - 1) : L"";
+        remember_setup();
         player_count = static_cast<int>(requested);
         setup();
-        SetWindowTextW(timer_field, duration.c_str());
+    }
+
+    void topics() {
+        remember_setup();
+        clear(Page::Topics);
+        title(L"Темы матча", L"Нажимайте на темы, чтобы добавить их в матч или убрать");
+        card(26, 155, 828, 427);
+        std::map<std::wstring, size_t> counts;
+        for (const auto& q : bank) ++counts[q.category];
+        categories.clear();
+        topic_box = add(L"LISTBOX", L"", 48, 176, 784, 319,
+                        WS_TABSTOP | WS_VSCROLL | LBS_MULTIPLESEL | LBS_NOINTEGRALHEIGHT,
+                        TopicList, WS_EX_CLIENTEDGE);
+        for (const auto& [category, count] : counts) {
+            auto text = category + L"  ·  " + std::to_wstring(count);
+            auto item = SendMessageW(topic_box, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+            if (item == LB_ERR || item == LB_ERRSPACE) continue;
+            categories.push_back(category);
+            if (topic_selection.empty() || topic_selection.contains(category))
+                SendMessageW(topic_box, LB_SETSEL, TRUE, item);
+        }
+        button(L"Применить", ApplyTopics, 48, 516, 207);
+        button(L"Все темы", AllTopics, 272, 516, 166);
+        button(L"Назад", Back, 688, 516, 144);
+        SetFocus(topic_box);
+    }
+
+    void apply_topics() {
+        std::set<std::wstring> selection;
+        for (size_t i = 0; i < categories.size(); ++i)
+            if (SendMessageW(topic_box, LB_GETSEL, i, 0) > 0) selection.insert(categories[i]);
+        if (selection.empty()) {
+            message(L"Выберите хотя бы одну тему.", MB_ICONWARNING);
+            return;
+        }
+        if (selection.size() == categories.size()) selection.clear();
+        topic_selection = std::move(selection);
+        setup();
+    }
+
+    void build_match() {
+        std::map<std::wstring, std::vector<Question>> groups;
+        for (const auto& question : bank) {
+            if (topic_selection.empty() || topic_selection.contains(question.category))
+                groups[question.category].push_back(question);
+        }
+        std::vector<std::vector<Question>*> order;
+        for (auto& [category, questions] : groups) {
+            std::shuffle(questions.begin(), questions.end(), random);
+            order.push_back(&questions);
+        }
+        match.clear();
+        while (!order.empty() && match.size() < 30) {
+            std::shuffle(order.begin(), order.end(), random);
+            for (auto* questions : order) {
+                match.push_back(std::move(questions->back()));
+                questions->pop_back();
+                if (match.size() == 30) break;
+            }
+            std::erase_if(order, [](const auto* questions) { return questions->empty(); });
+        }
+        std::shuffle(match.begin(), match.end(), random);
+        for (auto& q : match) shuffle_choices(q, random);
     }
 
     int panel_width() const { return player_count == 1 ? 540 : (828 - 16 * (player_count - 1)) / player_count; }
@@ -508,13 +567,8 @@ struct App {
             }
         }
         seconds = std::stoi(duration);
-        auto selected = SendMessageW(topic_box, CB_GETCURSEL, 0, 0);
-        topic = selected > 0 ? categories.at(selected - 1) : L"";
-        match.clear();
-        for (const auto& q : bank) if (topic.empty() || q.category == topic) match.push_back(q);
-        std::shuffle(match.begin(), match.end(), random);
-        if (match.size() > 30) match.resize(30);
-        for (auto& q : match) shuffle_choices(q, random);
+        timer_draft = duration;
+        build_match();
         round = 0;
         scores = {};
         play();
@@ -657,7 +711,10 @@ struct App {
         if (id >= Answer && id < Answer + MaxPlayers * 4) answer((id - Answer) / 4, (id - Answer) % 4);
         switch (id) {
         case Start: start(); break;
-        case Bank: editor(); break;
+        case Bank: remember_setup(); editor(); break;
+        case OpenTopics: topics(); break;
+        case ApplyTopics: apply_topics(); break;
+        case AllTopics: topic_selection.clear(); setup(); break;
         case Save: save_question(); break;
         case Import: import_questions(); break;
         case Next: next(); break;
@@ -725,7 +782,7 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             app->draw_button(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
             return TRUE;
         }
-        if (app && msg == WM_CTLCOLOREDIT) {
+        if (app && (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX)) {
             auto dc = reinterpret_cast<HDC>(w);
             SetBkColor(dc, theme::Input);
             SetTextColor(dc, theme::Ink);
@@ -769,7 +826,7 @@ int self_test(HINSTANCE instance) {
     auto folder = std::filesystem::temp_directory_path() / (L"tupilka-test-" + std::to_wstring(GetCurrentProcessId()));
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
-    if (app.bank.size() != 100) return 2;
+    if (app.bank.size() != 164) return 2;
     if (!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(app.window), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
         return 11;
     auto first_font = app.assets.font(theme::Text::Title);
@@ -804,6 +861,26 @@ int self_test(HINSTANCE instance) {
     if (stored.size() != 1 || stored[0].correct != 1 || stored[0].category != L"Тест") return 3;
     auto imported = parse(encode(L"Природа\tУ какого дерева есть жёлуди?\tБерёза\tДуб\tЕль\tРябина\t2\r\n"));
     if (app.append(imported) != 1 || app.append(imported) != 0) return 4;
+    app.setup();
+    app.topics();
+    SendMessageW(app.topic_box, LB_SETSEL, FALSE, -1);
+    for (size_t i = 0; i < app.categories.size(); ++i) {
+        const auto& category = app.categories[i];
+        if (category == L"Кино и сериалы" || category == L"Еда и напитки")
+            SendMessageW(app.topic_box, LB_SETSEL, TRUE, i);
+    }
+    app.apply_topics();
+    if (app.topic_selection.size() != 2) return 16;
+    app.build_match();
+    std::map<std::wstring, int> category_counts;
+    std::set<std::wstring> prompts;
+    for (const auto& q : app.match) {
+        ++category_counts[q.category];
+        prompts.insert(q.prompt);
+    }
+    if (prompts.size() != 30 || category_counts.size() != 2 ||
+        category_counts[L"Кино и сериалы"] != 15 || category_counts[L"Еда и напитки"] != 15) return 17;
+    app.topic_selection.clear();
     for (int count = 1; count <= MaxPlayers; ++count) {
         app.setup();
         SendMessageW(app.count_box, CB_SETCURSEL, count - 1, 0);
