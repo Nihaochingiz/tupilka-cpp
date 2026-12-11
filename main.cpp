@@ -850,7 +850,7 @@ int self_test(HINSTANCE instance) {
     auto folder = std::filesystem::temp_directory_path() / (L"tupilka-test-" + std::to_wstring(GetCurrentProcessId()));
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
-    if (app.bank.size() != 164) return 2;
+    if (app.bank.size() != 194) return 2;
     if (!GetClassLongPtrW(app.window, GCLP_HICON) || !GetClassLongPtrW(app.window, GCLP_HICONSM) ||
         !SendMessageW(app.window, WM_GETICON, ICON_BIG, 0) ||
         !SendMessageW(app.window, WM_GETICON, ICON_SMALL, 0)) return 23;
@@ -912,6 +912,14 @@ int self_test(HINSTANCE instance) {
         category_counts[L"Кино и сериалы"] != 15 || category_counts[L"Еда и напитки"] != 15) return 17;
     app.topics();
     if (SendMessageW(app.topic_box, LB_GETSELCOUNT, 0, 0) != 2) return 21;
+    SendMessageW(app.topic_box, LB_SETSEL, FALSE, -1);
+    for (size_t i = 0; i < app.categories.size(); ++i)
+        if (app.categories[i] == L"Ностальгия по 2000-м") SendMessageW(app.topic_box, LB_SETSEL, TRUE, i);
+    app.apply_topics();
+    app.build_match();
+    if (app.match.size() != 30 || !std::all_of(app.match.begin(), app.match.end(),
+        [](const Question& q) { return q.category == L"Ностальгия по 2000-м"; })) return 24;
+    app.topics();
     app.command(AllTopics);
     app.apply_topics();
     if (app.topic_selection.size() != app.categories.size()) return 22;
