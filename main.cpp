@@ -9,9 +9,17 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 namespace {
-enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Answer = 200, Combo = 300, PlayerCount };
+enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Fullscreen, Answer = 200, Combo = 300, PlayerCount };
 constexpr int MaxPlayers = 4;
 constexpr int UpdatePlayers = WM_APP + 1;
+constexpr int LayoutWidth = 880;
+constexpr int LayoutHeight = 626;
+constexpr DWORD WindowStyle = WS_OVERLAPPEDWINDOW;
+
+struct Child {
+    HWND handle;
+    RECT bounds;
+};
 constexpr std::array<const wchar_t*, MaxPlayers> Keys{L"QWER", L"UIOP", L"ASDF", L"JKL;"};
 constexpr std::array<int, MaxPlayers> Scans{0x10, 0x16, 0x1e, 0x24};
 constexpr std::array<COLORREF, MaxPlayers> PlayerInk{theme::Deep, theme::Rose, RGB(8, 109, 91), RGB(149, 77, 12)};
@@ -47,7 +55,15 @@ struct App {
     std::filesystem::path path;
     std::vector<Question> bank, custom, match;
     theme::Assets assets;
-    std::vector<HWND> controls;
+    std::vector<Child> controls;
+    int offset_x = 0, offset_y = 0;
+    bool fullscreen = false;
+    LONG_PTR windowed_style = WindowStyle;
+    WINDOWPLACEMENT saved_placement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
+    HDC back_dc = nullptr;
+    HBITMAP back_bitmap = nullptr;
+    HGDIOBJ original_bitmap = nullptr;
+    int back_width = 0, back_height = 0;
     std::vector<Card> cards;
     std::vector<Label> labels;
     std::vector<std::wstring> categories;
@@ -75,14 +91,80 @@ struct App {
         }
     }
 
+    ~App() {
+        if (back_dc) {
+            SelectObject(back_dc, original_bitmap);
+            DeleteObject(back_bitmap);
+            DeleteDC(back_dc);
+        }
+    }
+
+    RECT screen_rect(const RECT& logical) const {
+        return {offset_x + assets.pixels(logical.left), offset_y + assets.pixels(logical.top),
+                offset_x + assets.pixels(logical.right), offset_y + assets.pixels(logical.bottom)};
+    }
+
+    void invalidate(const RECT& logical) const {
+        const auto pixels = screen_rect(logical);
+        InvalidateRect(window, &pixels, FALSE);
+    }
+
+    void layout(int width, int height) {
+        if (width <= 0 || height <= 0) return;
+        auto retired = assets.set_scale(std::min(width / double(LayoutWidth), height / double(LayoutHeight)));
+        offset_x = (width - assets.pixels(LayoutWidth)) / 2;
+        offset_y = (height - assets.pixels(LayoutHeight)) / 2;
+        for (const auto& child : controls) {
+            const auto rect = screen_rect(child.bounds);
+            SendMessageW(child.handle, WM_SETFONT, reinterpret_cast<WPARAM>(assets.font(theme::Text::Body)), FALSE);
+            if (GetDlgCtrlID(child.handle) >= Combo) {
+                SendMessageW(child.handle, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), assets.pixels(32));
+                SendMessageW(child.handle, CB_SETITEMHEIGHT, 0, assets.pixels(23));
+            }
+            MoveWindow(child.handle, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, TRUE);
+        }
+        for (auto font : retired) if (font) DeleteObject(font);
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    void toggle_fullscreen() {
+        if (!fullscreen) {
+            saved_placement.length = sizeof(saved_placement);
+            if (!GetWindowPlacement(window, &saved_placement)) return;
+            MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
+            if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+            fullscreen = true;
+            windowed_style = GetWindowLongPtrW(window, GWL_STYLE);
+            SetWindowLongPtrW(window, GWL_STYLE, windowed_style & ~WS_OVERLAPPEDWINDOW);
+            const auto& rect = monitor.rcMonitor;
+            SetWindowPos(window, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        } else {
+            fullscreen = false;
+            const bool was_visible = IsWindowVisible(window);
+            SetWindowLongPtrW(window, GWL_STYLE, windowed_style);
+            auto placement = saved_placement;
+            if (!was_visible) placement.showCmd = SW_HIDE;
+            SetWindowPlacement(window, &placement);
+            SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        if (const auto control = GetDlgItem(window, Fullscreen)) {
+            SetWindowTextW(control, fullscreen ? L"Выйти из полного экрана" : L"На весь экран");
+            InvalidateRect(control, nullptr, TRUE);
+        }
+    }
+
     HWND add(const wchar_t* type, const std::wstring& text, int x, int y, int w, int h,
              DWORD style = 0, int id = 0, DWORD extended = 0) {
+        const RECT bounds{x, y, x + w, y + h};
+        const auto rect = screen_rect(bounds);
         HWND child = CreateWindowExW(extended, type, text.c_str(), WS_CHILD | WS_VISIBLE | style,
-                                    x, y, w, h, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                    rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                     instance, nullptr);
         if (!child) throw std::runtime_error("Window control");
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(assets.font(theme::Text::Body)), TRUE);
-        controls.push_back(child);
+        controls.push_back({child, bounds});
         return child;
     }
 
@@ -100,13 +182,18 @@ struct App {
     void update_label(size_t id, const std::wstring& text) {
         if (labels[id].text == text) return;
         labels[id].text = text;
-        InvalidateRect(window, &labels[id].bounds, FALSE);
+        invalidate(labels[id].bounds);
     }
 
     void title(const std::wstring& name, const std::wstring& description) {
         card(26, 22, 828, 116, theme::Soft, CLR_INVALID, 24);
         label(name, 49, 39, 776, 54, theme::Text::Title, theme::Deep);
         label(description, 51, 98, 770, 24, theme::Text::Body, theme::Muted);
+    }
+
+    void fullscreen_button(int y) {
+        button(fullscreen ? L"Выйти из полного экрана" : L"На весь экран",
+               Fullscreen, 582, y, 250, 42);
     }
 
     HWND button(const std::wstring& text, int id, int x, int y, int w, int h = 44, DWORD style = 0) {
@@ -120,38 +207,45 @@ struct App {
         return control;
     }
 
-    void paint(HDC target) const {
+    void paint(HDC target) {
         RECT client{};
         GetClientRect(window, &client);
-        auto dc = CreateCompatibleDC(target);
-        auto bitmap = CreateCompatibleBitmap(target, client.right, client.bottom);
-        auto previous = SelectObject(dc, bitmap);
+        if (client.right <= 0 || client.bottom <= 0) return;
+        if (!back_dc) back_dc = CreateCompatibleDC(target);
+        if (!back_dc) return;
+        if (back_width != client.right || back_height != client.bottom) {
+            const auto bitmap = CreateCompatibleBitmap(target, client.right, client.bottom);
+            if (!bitmap) return;
+            const auto old = SelectObject(back_dc, bitmap);
+            if (back_bitmap) DeleteObject(back_bitmap);
+            else original_bitmap = old;
+            back_bitmap = bitmap;
+            back_width = client.right;
+            back_height = client.bottom;
+        }
         {
-            Gdiplus::Graphics graphics(dc);
+            Gdiplus::Graphics graphics(back_dc);
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             graphics.Clear(theme::color(theme::Page));
-            for (const auto& item : cards) theme::rounded(graphics, item.bounds, item.radius, item.fill, item.border);
+            for (const auto& item : cards)
+                theme::rounded(graphics, screen_rect(item.bounds), assets.pixels(item.radius), item.fill, item.border);
             if (page == Page::Playing) {
                 RECT track{223, 180, 657, 188};
-                theme::rounded(graphics, track, 4, theme::Soft);
+                theme::rounded(graphics, screen_rect(track), assets.pixels(4), theme::Soft);
                 auto fraction = std::clamp(std::chrono::duration<double>(deadline - Clock::now()).count() / seconds, 0.0, 1.0);
                 track.right = track.left + static_cast<LONG>(434 * fraction);
-                theme::rounded(graphics, track, 4, theme::Violet);
+                theme::rounded(graphics, screen_rect(track), assets.pixels(4), theme::Violet);
             }
         }
-        for (const auto& item : labels) {
-            theme::draw_text(dc, assets, item.text, item.bounds, item.style, item.color, item.align);
-        }
-        BitBlt(target, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
-        SelectObject(dc, previous);
-        DeleteObject(bitmap);
-        DeleteDC(dc);
+        for (const auto& item : labels)
+            theme::draw_text(back_dc, assets, item.text, screen_rect(item.bounds), item.style, item.color, item.align);
+        BitBlt(target, 0, 0, client.right, client.bottom, back_dc, 0, 0, SRCCOPY);
     }
 
     void draw_button(const DRAWITEMSTRUCT& item) const {
         COLORREF fill = theme::Violet, ink = theme::White, border = CLR_INVALID;
         auto id = item.CtlID;
-        if (id == Bank || id == Back || id == Import) {
+        if (id == Bank || id == Back || id == Import || id == Fullscreen) {
             fill = theme::Soft;
             ink = theme::Deep;
         }
@@ -175,21 +269,23 @@ struct App {
         }
         if ((item.itemState & ODS_SELECTED) && fill == theme::Violet) fill = theme::Deep;
         auto rect = item.rcItem;
-        FillRect(item.hDC, &rect, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        auto background = CreateSolidBrush(id == Fullscreen && page == Page::Playing ? theme::Page : theme::White);
+        FillRect(item.hDC, &rect, background);
+        DeleteObject(background);
         {
             Gdiplus::Graphics graphics(item.hDC);
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             --rect.right;
             --rect.bottom;
-            theme::rounded(graphics, rect, 12, fill, border);
+            theme::rounded(graphics, rect, assets.pixels(12), fill, border);
             if (item.itemState & ODS_FOCUS) {
-                InflateRect(&rect, -3, -3);
-                theme::rounded(graphics, rect, 8, fill, ink);
+                InflateRect(&rect, -assets.pixels(3), -assets.pixels(3));
+                theme::rounded(graphics, rect, assets.pixels(8), fill, ink);
             }
         }
         auto caption = value(item.hwndItem);
         rect = item.rcItem;
-        InflateRect(&rect, -11, 0);
+        InflateRect(&rect, -assets.pixels(11), 0);
         const bool isAnswer = id >= Answer && id < Answer + MaxPlayers * 4;
         UINT flags = isAnswer ? DT_LEFT | DT_WORDBREAK : DT_CENTER | DT_SINGLELINE;
         auto font = isAnswer && caption.size() > (player_count > 2 ? 42u : 65u) ? theme::Text::Caption : theme::Text::Strong;
@@ -209,6 +305,7 @@ struct App {
         }
         PAINTSTRUCT context{};
         auto dc = msg == WM_PAINT ? BeginPaint(control, &context) : reinterpret_cast<HDC>(w);
+        const auto& assets = *reinterpret_cast<const theme::Assets*>(data);
         RECT rect{};
         GetClientRect(control, &rect);
         FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
@@ -217,10 +314,11 @@ struct App {
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             --rect.right;
             --rect.bottom;
-            theme::rounded(graphics, rect, 10, theme::Input, GetFocus() == control ? theme::Violet : theme::Line);
-            Gdiplus::Pen chevron(theme::color(theme::Deep), 1.8f);
-            float x = static_cast<float>(rect.right - 17), y = rect.bottom / 2.0f;
-            Gdiplus::PointF points[] = {{x - 4, y - 2}, {x, y + 2}, {x + 4, y - 2}};
+            theme::rounded(graphics, rect, assets.pixels(10), theme::Input, GetFocus() == control ? theme::Violet : theme::Line);
+            Gdiplus::Pen chevron(theme::color(theme::Deep), static_cast<float>(1.8 * assets.scale));
+            float x = static_cast<float>(rect.right - assets.pixels(17)), y = rect.bottom / 2.0f;
+            float dx = static_cast<float>(assets.pixels(4)), dy = static_cast<float>(assets.pixels(2));
+            Gdiplus::PointF points[] = {{x - dx, y - dy}, {x, y + dy}, {x + dx, y - dy}};
             graphics.DrawLines(&chevron, points, 3);
         }
         auto selected = SendMessageW(control, CB_GETCURSEL, 0, 0);
@@ -230,9 +328,8 @@ struct App {
                 std::wstring caption(length + 1, L'\0');
                 SendMessageW(control, CB_GETLBTEXT, selected, reinterpret_cast<LPARAM>(caption.data()));
                 caption.resize(length);
-                rect.left += 11;
-                rect.right -= 29;
-                const auto& assets = *reinterpret_cast<const theme::Assets*>(data);
+                rect.left += assets.pixels(11);
+                rect.right -= assets.pixels(29);
                 theme::draw_text(dc, assets, caption, rect, theme::Text::Body, theme::Ink,
                                  DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
             }
@@ -243,7 +340,8 @@ struct App {
 
     HWND combo(int x, int y, int w, int id = Combo) {
         auto control = add(L"COMBOBOX", L"", x, y, w, 220, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, id);
-        SendMessageW(control, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 32);
+        SendMessageW(control, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), assets.pixels(32));
+        SendMessageW(control, CB_SETITEMHEIGHT, 0, assets.pixels(23));
         SetWindowSubclass(control, combo_paint, 1, reinterpret_cast<DWORD_PTR>(&assets));
         return control;
     }
@@ -254,7 +352,7 @@ struct App {
 
     void clear(Page next) {
         page = next;
-        for (auto child : controls) DestroyWindow(child);
+        for (const auto& child : controls) DestroyWindow(child.handle);
         controls.clear();
         cards.clear();
         labels.clear();
@@ -304,6 +402,7 @@ struct App {
         }
         button(L"Начать матч", Start, 48, 492, 238, 45);
         button(L"Банк вопросов", Bank, 301, 492, 200, 45);
+        fullscreen_button(494);
         label(L"Enter или пробел — следующий раунд после показа ответа", 48, 581, 780, 24,
               theme::Text::Caption, theme::Muted);
         SetFocus(count_box);
@@ -460,7 +559,10 @@ struct App {
             label(L"Enter или пробел", 49, 561, 470, 24, theme::Text::Body, theme::Muted);
             button(round + 1 == match.size() ? L"Итоги матча" : L"Следующий раунд",
                    Next, 566, 551, 266, 43);
-        } else tick();
+        } else {
+            fullscreen_button(551);
+            tick();
+        }
     }
 
     void tick() {
@@ -473,7 +575,7 @@ struct App {
         auto text = std::to_wstring(remaining) + L" с";
         update_label(clock_label, text);
         RECT progress{222, 179, 659, 190};
-        InvalidateRect(window, &progress, FALSE);
+        invalidate(progress);
     }
 
     void reveal() {
@@ -531,6 +633,10 @@ struct App {
     bool key(WPARAM vk, LPARAM flags) {
         if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return false;
         bool repeat = (flags & (1L << 30)) != 0;
+        if (vk == VK_F11 || (fullscreen && vk == VK_ESCAPE)) {
+            if (!repeat) toggle_fullscreen();
+            return true;
+        }
         if (page == Page::Review && (vk == VK_RETURN || vk == VK_SPACE)) {
             if (!repeat) next();
             return true;
@@ -555,6 +661,7 @@ struct App {
         case Save: save_question(); break;
         case Import: import_questions(); break;
         case Next: next(); break;
+        case Fullscreen: toggle_fullscreen(); break;
         case Back:
         case Again: setup(); break;
         }
@@ -571,6 +678,28 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
     try {
         if (app && msg == WM_COMMAND && HIWORD(w) == BN_CLICKED && LOWORD(w)) {
             app->command(LOWORD(w));
+            return 0;
+        }
+        if (app && msg == WM_SIZE) {
+            if (w != SIZE_MINIMIZED) app->layout(LOWORD(l), HIWORD(l));
+            return 0;
+        }
+        if (app && msg == WM_DPICHANGED) {
+            MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
+            const auto suggested = *reinterpret_cast<const RECT*>(l);
+            const auto screen = MonitorFromRect(&suggested, MONITOR_DEFAULTTONEAREST);
+            const auto rect = app->fullscreen && GetMonitorInfoW(screen, &monitor) ? monitor.rcMonitor : suggested;
+            SetWindowPos(window, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                         SWP_NOACTIVATE | SWP_NOZORDER);
+            return 0;
+        }
+        if (app && msg == WM_GETMINMAXINFO && !app->fullscreen) {
+            auto bounds = reinterpret_cast<MINMAXINFO*>(l);
+            auto dpi = GetDpiForWindow(window);
+            if (!dpi) dpi = USER_DEFAULT_SCREEN_DPI;
+            RECT minimum{0, 0, MulDiv(580, dpi, USER_DEFAULT_SCREEN_DPI), MulDiv(415, dpi, USER_DEFAULT_SCREEN_DPI)};
+            AdjustWindowRectExForDpi(&minimum, WindowStyle, FALSE, 0, dpi);
+            bounds->ptMinTrackSize = {minimum.right - minimum.left, minimum.bottom - minimum.top};
             return 0;
         }
         if (app && msg == WM_PAINT) {
@@ -619,12 +748,20 @@ void make_window(App& app) {
     type.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     type.lpszClassName = L"Tupilka";
     if (!RegisterClassW(&type)) throw std::runtime_error("Register window");
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rect{0, 0, 880, 626};
-    AdjustWindowRect(&rect, style, FALSE);
-    if (!CreateWindowW(type.lpszClassName, L"Tupilka", style, CW_USEDEFAULT, CW_USEDEFAULT,
+    const auto dpi = GetDpiForSystem();
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const auto ratio = std::min({dpi / double(USER_DEFAULT_SCREEN_DPI),
+                                std::max(580L, work.right - work.left - 80) / double(LayoutWidth),
+                                std::max(415L, work.bottom - work.top - 100) / double(LayoutHeight)});
+    RECT rect{0, 0, static_cast<LONG>(LayoutWidth * ratio), static_cast<LONG>(LayoutHeight * ratio)};
+    AdjustWindowRectExForDpi(&rect, WindowStyle, FALSE, 0, dpi);
+    if (!CreateWindowW(type.lpszClassName, L"Tupilka", WindowStyle, CW_USEDEFAULT, CW_USEDEFAULT,
                        rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, app.instance, &app))
         throw std::runtime_error("Create window");
+    RECT client{};
+    GetClientRect(app.window, &client);
+    app.layout(client.right, client.bottom);
     app.setup();
 }
 
@@ -633,6 +770,31 @@ int self_test(HINSTANCE instance) {
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
     if (app.bank.size() != 100) return 2;
+    if (!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(app.window), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+        return 11;
+    auto first_font = app.assets.font(theme::Text::Title);
+    LOGFONTW old_font{}, new_font{};
+    GetObjectW(first_font, sizeof(old_font), &old_font);
+    SetWindowPos(app.window, nullptr, 0, 0, 1430, 1050, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    GetObjectW(app.assets.font(theme::Text::Title), sizeof(new_font), &new_font);
+    if (std::abs(new_font.lfHeight) <= std::abs(old_font.lfHeight) &&
+        app.assets.scale < 1.5) return 12;
+    auto start = GetDlgItem(app.window, Start);
+    RECT control{};
+    GetClientRect(start, &control);
+    if (control.right != app.assets.pixels(48 + 238) - app.assets.pixels(48)) return 13;
+    RECT before{}, full{}, restored{};
+    GetWindowRect(app.window, &before);
+    app.key(VK_F11, 0);
+    GetWindowRect(app.window, &full);
+    MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
+    GetMonitorInfoW(MonitorFromWindow(app.window, MONITOR_DEFAULTTONEAREST), &monitor);
+    if (!app.fullscreen || (GetWindowLongPtrW(app.window, GWL_STYLE) & WS_CAPTION) ||
+        !EqualRect(&full, &monitor.rcMonitor)) return 14;
+    app.key(VK_ESCAPE, 0);
+    GetWindowRect(app.window, &restored);
+    if (app.fullscreen || !(GetWindowLongPtrW(app.window, GWL_STYLE) & WS_MAXIMIZEBOX) ||
+        !EqualRect(&before, &restored)) return 15;
     app.editor();
     const wchar_t* fields[] = {L"Тест", L"Сколько будет 2 + 2?", L"3", L"4", L"5", L"6"};
     for (size_t i = 0; i < app.fields.size(); ++i) SetWindowTextW(app.fields[i], fields[i]);

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -30,20 +31,31 @@ enum class Text { Caption, Body, Strong, Heading, Title };
 struct Assets {
     ULONG_PTR token{};
     std::array<HFONT, 5> fonts{};
+    double scale = 0;
     HBRUSH field = CreateSolidBrush(Input);
 
     Assets() {
         Gdiplus::GdiplusStartupInput config;
         if (Gdiplus::GdiplusStartup(&token, &config, nullptr) != Gdiplus::Ok)
             throw std::runtime_error("GDI+");
+        set_scale(1);
+    }
+
+    std::array<HFONT, 5> set_scale(double ratio) {
+        if (ratio == scale) return {};
+        const auto previous = fonts;
+        scale = ratio;
         const int px[] = {13, 16, 16, 25, 45};
         const int weight[] = {FW_NORMAL, FW_NORMAL, FW_SEMIBOLD, FW_BOLD, FW_BOLD};
         for (size_t n = 0; n < fonts.size(); ++n) {
-            fonts[n] = CreateFontW(-px[n], 0, 0, 0, weight[n], FALSE, FALSE, FALSE,
+            fonts[n] = CreateFontW(-pixels(px[n]), 0, 0, 0, weight[n], FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         }
+        return previous;
     }
+
+    int pixels(int logical) const { return static_cast<int>(std::lround(scale * logical)); }
 
     ~Assets() {
         for (auto font : fonts) DeleteObject(font);
