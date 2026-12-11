@@ -1,0 +1,92 @@
+#pragma once
+
+#include <windows.h>
+#include <gdiplus.h>
+
+#include <algorithm>
+#include <array>
+#include <stdexcept>
+#include <string>
+
+namespace theme {
+inline constexpr COLORREF Page = RGB(249, 248, 252);
+inline constexpr COLORREF White = RGB(255, 255, 255);
+inline constexpr COLORREF Ink = RGB(38, 29, 57);
+inline constexpr COLORREF Muted = RGB(94, 85, 110);
+inline constexpr COLORREF Violet = RGB(101, 69, 190);
+inline constexpr COLORREF Deep = RGB(79, 51, 160);
+inline constexpr COLORREF Soft = RGB(238, 233, 255);
+inline constexpr COLORREF Input = RGB(246, 243, 252);
+inline constexpr COLORREF Line = RGB(221, 212, 239);
+inline constexpr COLORREF Rose = RGB(150, 51, 99);
+inline constexpr COLORREF Pink = RGB(252, 237, 245);
+inline constexpr COLORREF Green = RGB(26, 107, 71);
+inline constexpr COLORREF Mint = RGB(228, 248, 238);
+inline constexpr COLORREF Error = RGB(151, 53, 65);
+inline constexpr COLORREF Blush = RGB(255, 237, 239);
+
+enum class Text { Caption, Body, Strong, Heading, Title };
+
+struct Assets {
+    ULONG_PTR token{};
+    std::array<HFONT, 5> fonts{};
+    HBRUSH field = CreateSolidBrush(Input);
+
+    Assets() {
+        Gdiplus::GdiplusStartupInput config;
+        if (Gdiplus::GdiplusStartup(&token, &config, nullptr) != Gdiplus::Ok)
+            throw std::runtime_error("GDI+");
+        const int px[] = {13, 16, 16, 25, 45};
+        const int weight[] = {FW_NORMAL, FW_NORMAL, FW_SEMIBOLD, FW_BOLD, FW_BOLD};
+        for (size_t n = 0; n < fonts.size(); ++n) {
+            fonts[n] = CreateFontW(-px[n], 0, 0, 0, weight[n], FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        }
+    }
+
+    ~Assets() {
+        for (auto font : fonts) DeleteObject(font);
+        DeleteObject(field);
+        if (token) Gdiplus::GdiplusShutdown(token);
+    }
+
+    HFONT font(Text size) const { return fonts[static_cast<size_t>(size)]; }
+};
+
+inline Gdiplus::Color color(COLORREF value) {
+    return {255, GetRValue(value), GetGValue(value), GetBValue(value)};
+}
+
+inline void rounded(Gdiplus::Graphics& graphics, const RECT& rect, int radius, COLORREF fill,
+                    COLORREF stroke = CLR_INVALID) {
+    const auto x = static_cast<INT>(rect.left);
+    const auto y = static_cast<INT>(rect.top);
+    const auto w = static_cast<INT>(rect.right - rect.left);
+    const auto h = static_cast<INT>(rect.bottom - rect.top);
+    if (w <= 0 || h <= 0) return;
+    auto d = std::min({radius * 2, w, h});
+    Gdiplus::GraphicsPath path;
+    path.AddArc(x, y, d, d, 180, 90);
+    path.AddArc(x + w - d, y, d, d, 270, 90);
+    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+    path.AddArc(x, y + h - d, d, d, 90, 90);
+    path.CloseFigure();
+    Gdiplus::SolidBrush brush(color(fill));
+    graphics.FillPath(&brush, &path);
+    if (stroke != CLR_INVALID) {
+        Gdiplus::Pen outline(color(stroke), 1.0f);
+        graphics.DrawPath(&outline, &path);
+    }
+}
+
+inline int draw_text(HDC dc, const Assets& assets, const std::wstring& text, RECT rect,
+                      Text style, COLORREF ink, UINT flags) {
+    auto previous = SelectObject(dc, assets.font(style));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, ink);
+    auto height = DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &rect, flags | DT_NOPREFIX);
+    SelectObject(dc, previous);
+    return height;
+}
+} // namespace theme

@@ -1,6 +1,8 @@
 #include "bank.hpp"
+#include "theme.hpp"
 
 #include <commdlg.h>
+#include <commctrl.h>
 #include <chrono>
 
 using Clock = std::chrono::steady_clock;
@@ -9,6 +11,20 @@ using namespace std::chrono_literals;
 namespace {
 enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Answer = 200 };
 enum class Page { Setup, Editor, Playing, Review, Done };
+
+struct Card {
+    RECT bounds;
+    COLORREF fill, border;
+    int radius;
+};
+
+struct Label {
+    RECT bounds;
+    std::wstring text;
+    theme::Text style;
+    COLORREF color;
+    UINT align;
+};
 
 std::wstring value(HWND control) {
     auto length = GetWindowTextLengthW(control);
@@ -23,15 +39,19 @@ struct App {
     HWND window = nullptr;
     std::filesystem::path path;
     std::vector<Question> bank, custom, match;
+    theme::Assets assets;
     std::vector<HWND> controls;
+    std::vector<Card> cards;
+    std::vector<Label> labels;
     std::vector<std::wstring> categories;
     std::array<HWND, 6> fields{};
     std::array<std::wstring, 2> names{};
     std::array<int, 2> answers{-1, -1}, scores{};
-    std::array<HWND, 2> status{};
+    std::array<size_t, 2> status{};
     std::array<std::array<HWND, 4>, 2> buttons{};
     std::mt19937 random{std::random_device{}()};
-    HWND timer_field{}, topic_box{}, correct_box{}, clock_label{};
+    HWND timer_field{}, topic_box{}, correct_box{};
+    size_t clock_label{};
     Page page = Page::Setup;
     Clock::time_point deadline{};
     unsigned round = 0;
@@ -53,27 +73,171 @@ struct App {
                                     x, y, w, h, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                     instance, nullptr);
         if (!child) throw std::runtime_error("Window control");
-        SendMessageW(child, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(assets.font(theme::Text::Body)), TRUE);
         controls.push_back(child);
         return child;
     }
 
-    HWND label(const std::wstring& text, int x, int y, int w, int h = 22, DWORD style = 0) {
-        return add(L"STATIC", text, x, y, w, h, style);
+    void card(int x, int y, int w, int h, COLORREF fill = theme::White,
+              COLORREF border = theme::Line, int radius = 20) {
+        cards.push_back({{x, y, x + w, y + h}, fill, border, radius});
     }
 
-    HWND button(const std::wstring& text, int id, int x, int y, int w, int h = 34, DWORD style = 0) {
-        return add(L"BUTTON", text, x, y, w, h, WS_TABSTOP | BS_PUSHBUTTON | style, id);
+    size_t label(const std::wstring& text, int x, int y, int w, int h = 22,
+                 theme::Text font = theme::Text::Body, COLORREF color = theme::Ink, UINT align = DT_LEFT | DT_WORDBREAK) {
+        labels.push_back({{x, y, x + w, y + h}, text, font, color, align});
+        return labels.size() - 1;
+    }
+
+    void update_label(size_t id, const std::wstring& text) {
+        if (labels[id].text == text) return;
+        labels[id].text = text;
+        InvalidateRect(window, &labels[id].bounds, FALSE);
+    }
+
+    void title(const std::wstring& name, const std::wstring& description) {
+        card(26, 22, 828, 116, theme::Soft, CLR_INVALID, 24);
+        label(name, 49, 39, 776, 54, theme::Text::Title, theme::Deep);
+        label(description, 51, 98, 770, 24, theme::Text::Body, theme::Muted);
+    }
+
+    HWND button(const std::wstring& text, int id, int x, int y, int w, int h = 44, DWORD style = 0) {
+        return add(L"BUTTON", text, x, y, w, h, WS_TABSTOP | BS_OWNERDRAW | style, id);
     }
 
     HWND edit(const std::wstring& text, int limit, int x, int y, int w, DWORD style = 0) {
-        auto control = add(L"EDIT", text, x, y, w, 26, WS_TABSTOP | ES_AUTOHSCROLL | style, 0, WS_EX_CLIENTEDGE);
+        card(x, y, w, 38, theme::Input, theme::Line, 10);
+        auto control = add(L"EDIT", text, x + 10, y + 9, w - 20, 23, WS_TABSTOP | ES_AUTOHSCROLL | style);
         SendMessageW(control, EM_SETLIMITTEXT, limit, 0);
         return control;
     }
 
+    void paint(HDC target) const {
+        RECT client{};
+        GetClientRect(window, &client);
+        auto dc = CreateCompatibleDC(target);
+        auto bitmap = CreateCompatibleBitmap(target, client.right, client.bottom);
+        auto previous = SelectObject(dc, bitmap);
+        {
+            Gdiplus::Graphics graphics(dc);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            graphics.Clear(theme::color(theme::Page));
+            for (const auto& item : cards) theme::rounded(graphics, item.bounds, item.radius, item.fill, item.border);
+            if (page == Page::Playing) {
+                RECT track{223, 180, 657, 188};
+                theme::rounded(graphics, track, 4, theme::Soft);
+                auto fraction = std::clamp(std::chrono::duration<double>(deadline - Clock::now()).count() / seconds, 0.0, 1.0);
+                track.right = track.left + static_cast<LONG>(434 * fraction);
+                theme::rounded(graphics, track, 4, theme::Violet);
+            }
+        }
+        for (const auto& item : labels) {
+            theme::draw_text(dc, assets, item.text, item.bounds, item.style, item.color, item.align);
+        }
+        BitBlt(target, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, previous);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+    }
+
+    void draw_button(const DRAWITEMSTRUCT& item) const {
+        COLORREF fill = theme::Violet, ink = theme::White, border = CLR_INVALID;
+        auto id = item.CtlID;
+        if (id == Bank || id == Back || id == Import) {
+            fill = theme::Soft;
+            ink = theme::Deep;
+        }
+        if (id >= Answer && id < Answer + 8) {
+            unsigned side = (id - Answer) / 4;
+            int choice = static_cast<int>((id - Answer) % 4);
+            fill = side ? theme::Pink : theme::Input;
+            ink = side ? theme::Rose : theme::Deep;
+            border = side ? RGB(236, 206, 225) : theme::Line;
+            if (page == Page::Review && choice == match[round].correct) {
+                fill = theme::Mint;
+                ink = theme::Green;
+                border = RGB(164, 220, 187);
+            } else if (page == Page::Review && choice == answers[side]) {
+                fill = theme::Blush;
+                ink = theme::Error;
+                border = RGB(234, 183, 191);
+            } else if (item.itemState & ODS_DISABLED) {
+                ink = theme::Muted;
+            }
+        }
+        if ((item.itemState & ODS_SELECTED) && fill == theme::Violet) fill = theme::Deep;
+        auto rect = item.rcItem;
+        FillRect(item.hDC, &rect, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        {
+            Gdiplus::Graphics graphics(item.hDC);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            --rect.right;
+            --rect.bottom;
+            theme::rounded(graphics, rect, 12, fill, border);
+            if (item.itemState & ODS_FOCUS) {
+                InflateRect(&rect, -3, -3);
+                theme::rounded(graphics, rect, 8, fill, ink);
+            }
+        }
+        auto caption = value(item.hwndItem);
+        rect = item.rcItem;
+        InflateRect(&rect, -11, 0);
+        const bool isAnswer = id >= Answer && id < Answer + 8;
+        UINT flags = isAnswer ? DT_LEFT | DT_WORDBREAK : DT_CENTER | DT_SINGLELINE;
+        auto font = isAnswer && caption.size() > 65 ? theme::Text::Caption : theme::Text::Strong;
+        const auto height = theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags | DT_CALCRECT);
+        rect.top += std::max<LONG>(0, (rect.bottom - rect.top - height) / 2);
+        theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags);
+    }
+
+    static LRESULT CALLBACK combo_paint(HWND control, UINT msg, WPARAM w, LPARAM l,
+                                        UINT_PTR id, DWORD_PTR data) {
+        if (msg == WM_NCDESTROY) RemoveWindowSubclass(control, combo_paint, id);
+        if (msg != WM_PAINT && msg != WM_PRINTCLIENT) {
+            auto result = DefSubclassProc(control, msg, w, l);
+            if (msg == CB_SETCURSEL || msg == WM_SETFOCUS || msg == WM_KILLFOCUS ||
+                msg == WM_KEYUP || msg == WM_LBUTTONUP) InvalidateRect(control, nullptr, FALSE);
+            return result;
+        }
+        PAINTSTRUCT context{};
+        auto dc = msg == WM_PAINT ? BeginPaint(control, &context) : reinterpret_cast<HDC>(w);
+        RECT rect{};
+        GetClientRect(control, &rect);
+        FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        {
+            Gdiplus::Graphics graphics(dc);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            --rect.right;
+            --rect.bottom;
+            theme::rounded(graphics, rect, 10, theme::Input, GetFocus() == control ? theme::Violet : theme::Line);
+            Gdiplus::Pen chevron(theme::color(theme::Deep), 1.8f);
+            float x = static_cast<float>(rect.right - 17), y = rect.bottom / 2.0f;
+            Gdiplus::PointF points[] = {{x - 4, y - 2}, {x, y + 2}, {x + 4, y - 2}};
+            graphics.DrawLines(&chevron, points, 3);
+        }
+        auto selected = SendMessageW(control, CB_GETCURSEL, 0, 0);
+        if (selected != CB_ERR) {
+            auto length = SendMessageW(control, CB_GETLBTEXTLEN, selected, 0);
+            if (length != CB_ERR) {
+                std::wstring caption(length + 1, L'\0');
+                SendMessageW(control, CB_GETLBTEXT, selected, reinterpret_cast<LPARAM>(caption.data()));
+                caption.resize(length);
+                rect.left += 11;
+                rect.right -= 29;
+                const auto& assets = *reinterpret_cast<const theme::Assets*>(data);
+                theme::draw_text(dc, assets, caption, rect, theme::Text::Body, theme::Ink,
+                                 DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            }
+        }
+        if (msg == WM_PAINT) EndPaint(control, &context);
+        return 0;
+    }
+
     HWND combo(int x, int y, int w) {
-        return add(L"COMBOBOX", L"", x, y, w, 220, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST);
+        auto control = add(L"COMBOBOX", L"", x, y, w, 220, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 300);
+        SendMessageW(control, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 32);
+        SetWindowSubclass(control, combo_paint, 1, reinterpret_cast<DWORD_PTR>(&assets));
+        return control;
     }
 
     static void option(HWND control, const std::wstring& text) {
@@ -84,6 +248,9 @@ struct App {
         page = next;
         for (auto child : controls) DestroyWindow(child);
         controls.clear();
+        cards.clear();
+        labels.clear();
+        InvalidateRect(window, nullptr, FALSE);
     }
 
     void message(const std::wstring& text, UINT flags = MB_ICONINFORMATION) const {
@@ -93,14 +260,18 @@ struct App {
     void setup() {
         clear(Page::Setup);
         SetWindowTextW(window, L"Tupilka — викторина для двоих");
-        label(L"Tupilka   ·   Викторина для двоих", 28, 24, 760);
-        label(L"Левый игрок · Q W E R", 28, 72, 350);
-        label(L"Правый игрок · U I O P", 421, 72, 350);
-        fields[0] = edit(names[0].empty() ? L"Игрок 1" : names[0], 24, 28, 95, 360);
-        fields[1] = edit(names[1].empty() ? L"Игрок 2" : names[1], 24, 421, 95, 360);
-        label(L"Тема", 28, 146, 350);
-        label(L"Время на ответ от 5 до 180 секунд", 421, 146, 350);
-        topic_box = combo(28, 169, 360);
+        title(L"Tupilka", L"Викторина для двоих на одном экране");
+        card(26, 158, 398, 116);
+        card(448, 158, 406, 116);
+        label(L"Левый игрок  ·  Q W E R", 48, 177, 357, 24, theme::Text::Strong, theme::Deep);
+        label(L"Правый игрок  ·  U I O P", 470, 177, 357, 24, theme::Text::Strong, theme::Rose);
+        fields[0] = edit(names[0].empty() ? L"Игрок 1" : names[0], 24, 48, 215, 354);
+        fields[1] = edit(names[1].empty() ? L"Игрок 2" : names[1], 24, 470, 215, 362);
+        card(26, 292, 828, 238);
+        label(L"Настройки матча", 48, 311, 780, 34, theme::Text::Heading);
+        label(L"Тема", 48, 359, 455, 23, theme::Text::Strong);
+        label(L"Время на ответ, секунды", 544, 359, 280, 23, theme::Text::Strong);
+        topic_box = combo(48, 383, 453);
         option(topic_box, L"Все темы · " + std::to_wstring(bank.size()));
         std::set<std::wstring> unique;
         for (const auto& question : bank) unique.insert(question.category);
@@ -111,35 +282,36 @@ struct App {
             if (categories[i] == topic) selected = static_cast<int>(i + 1);
         }
         SendMessageW(topic_box, CB_SETCURSEL, selected, 0);
-        timer_field = edit(std::to_wstring(seconds), 3, 421, 169, 140, ES_NUMBER);
-        label(L"После показа ответа нажмите Enter или пробел, чтобы продолжить.", 28, 226, 740);
-        button(L"Начать матч", Start, 28, 268, 220);
-        button(L"Банк вопросов", Bank, 261, 268, 200);
+        timer_field = edit(std::to_wstring(seconds), 3, 544, 383, 288, ES_NUMBER);
+        label(L"От 5 до 180 секунд", 544, 424, 288, 20, theme::Text::Caption, theme::Muted);
+        button(L"Начать матч", Start, 48, 464, 238, 45);
+        button(L"Банк вопросов", Bank, 301, 464, 200, 45);
+        label(L"Enter или пробел — следующий раунд после показа ответа", 48, 552, 780, 24,
+              theme::Text::Caption, theme::Muted);
         SetFocus(fields[0]);
     }
 
     void editor() {
         clear(Page::Editor);
-        label(L"Банк вопросов", 28, 24, 700);
-        label(L"Категория (существующая или новая)", 28, 65, 700);
-        fields[0] = edit(L"", 60, 28, 87, 753);
-        label(L"Вопрос", 28, 119, 700);
-        fields[1] = edit(L"", 240, 28, 141, 753);
+        title(L"Банк вопросов", L"Добавьте свой вопрос или загрузите вопросы из TSV");
+        card(26, 154, 828, 434);
+        label(L"Категория", 48, 172, 780, 23, theme::Text::Strong);
+        fields[0] = edit(L"", 60, 48, 196, 784);
+        label(L"Вопрос", 48, 242, 780, 23, theme::Text::Strong);
+        fields[1] = edit(L"", 240, 48, 266, 784);
         for (int i = 0; i < 4; ++i) {
-            int x = i % 2 ? 421 : 28;
-            int y = 175 + (i / 2) * 55;
-            label(L"Ответ " + std::to_wstring(i + 1), x, y, 350);
-            fields[i + 2] = edit(L"", 100, x, y + 22, 360);
+            int x = i % 2 ? 453 : 48;
+            int y = 313 + (i / 2) * 65;
+            label(L"Ответ " + std::to_wstring(i + 1), x, y, 375, 22, theme::Text::Strong);
+            fields[i + 2] = edit(L"", 100, x, y + 22, 379);
         }
-        label(L"Правильный вариант", 28, 294, 240);
-        correct_box = combo(28, 316, 120);
+        label(L"Правильный вариант", 48, 452, 285, 23, theme::Text::Strong);
+        correct_box = combo(48, 477, 200);
         for (int i = 1; i <= 4; ++i) option(correct_box, std::to_wstring(i));
         SendMessageW(correct_box, CB_SETCURSEL, 0, 0);
-        button(L"Сохранить вопрос", Save, 28, 368, 200);
-        button(L"Импорт TSV", Import, 243, 368, 180);
-        button(L"Назад", Back, 438, 368, 140);
-        label(L"TSV в UTF-8: категория, вопрос, четыре варианта и номер верного варианта (1–4).",
-              28, 427, 740, 44);
+        button(L"Сохранить вопрос", Save, 48, 526, 238);
+        button(L"Импорт TSV", Import, 301, 526, 200);
+        button(L"Назад", Back, 704, 526, 128);
         SetFocus(fields[0]);
     }
 
@@ -224,28 +396,36 @@ struct App {
         clear(review ? Page::Review : Page::Playing);
         SetFocus(window);
         const auto& q = match.at(round);
+        card(26, 22, 828, 181, theme::Soft, CLR_INVALID, 24);
         label(L"Раунд " + std::to_wstring(round + 1) + L" из " + std::to_wstring(match.size()) +
-              L"   ·   " + q.category, 28, 22, 753);
-        label(q.prompt, 28, 52, 753, 72, SS_CENTER);
-        clock_label = label(review ? L"Правильный ответ: " + q.choices[q.correct] : L"", 28, 123, 753, 38, SS_CENTER);
+              L"   ·   " + q.category, 52, 39, 776, 24, theme::Text::Strong, theme::Deep, DT_CENTER);
+        label(q.prompt, 54, 72, 772, 76, q.prompt.size() > 115 ? theme::Text::Body : theme::Text::Heading,
+              theme::Ink, DT_CENTER | DT_WORDBREAK);
+        clock_label = label(review ? L"Правильный ответ: " + q.choices[q.correct] : L"", 53, 147, 774, 38,
+                            theme::Text::Strong, review ? theme::Green : theme::Deep, DT_CENTER | DT_WORDBREAK);
         constexpr const wchar_t* keys[] = {L"QWER", L"UIOP"};
         for (int side = 0; side < 2; ++side) {
-            int x = side ? 421 : 28;
-            label(names[side] + L"   ·   " + std::to_wstring(scores[side]) + L" очков", x, 175, 360);
+            int x = side ? 450 : 26;
+            auto color = side ? theme::Rose : theme::Deep;
+            card(x, 220, 404, 308);
+            label(names[side], x + 19, 235, 254, 31, theme::Text::Heading, color, DT_SINGLELINE | DT_END_ELLIPSIS);
+            card(x + 287, 234, 98, 31, side ? theme::Pink : theme::Soft, CLR_INVALID, 15);
+            label(std::to_wstring(scores[side]) + L" очков", x + 289, 241, 94, 20, theme::Text::Caption, color, DT_CENTER);
             auto text = review ? (answers[side] < 0 ? L"Время вышло" : answers[side] == q.correct ? L"Верно · +100" : L"Неверно")
                                : L"Выбирайте ответ";
-            status[side] = label(text, x, 201, 360);
+            status[side] = label(text, x + 20, 271, 364, 21, theme::Text::Caption, theme::Muted);
             for (int n = 0; n < 4; ++n) {
-                std::wstring caption = std::wstring(1, keys[side][n]) + L"  " + q.choices[n];
+                std::wstring caption = std::wstring(1, keys[side][n]) + L"   " + q.choices[n];
                 if (review && n == q.correct) caption = L"✓  " + caption;
                 else if (review && n == answers[side]) caption = L"×  " + caption;
-                buttons[side][n] = button(caption, Answer + side * 4 + n, x, 228 + n * 57, 360, 51, BS_MULTILINE);
+                buttons[side][n] = button(caption, Answer + side * 4 + n, x + 19, 294 + n * 55, 366, 49);
             }
         }
         if (review) {
+            card(26, 545, 828, 55);
+            label(L"Enter или пробел", 49, 561, 470, 24, theme::Text::Body, theme::Muted);
             button(round + 1 == match.size() ? L"Итоги матча" : L"Следующий раунд",
-                   Next, 296, 473, 218);
-            label(L"Enter или пробел", 296, 514, 218, 24, SS_CENTER);
+                   Next, 566, 551, 266, 43);
         } else tick();
     }
 
@@ -257,7 +437,9 @@ struct App {
             return;
         }
         auto text = std::to_wstring(remaining) + L" с";
-        SetWindowTextW(clock_label, text.c_str());
+        update_label(clock_label, text);
+        RECT progress{222, 179, 659, 190};
+        InvalidateRect(window, &progress, FALSE);
     }
 
     void reveal() {
@@ -277,7 +459,7 @@ struct App {
         if (answers[0] >= 0 && answers[1] >= 0) {
             reveal();
         } else {
-            SetWindowTextW(status[side], L"Ответ принят");
+            update_label(status[side], L"Ответ принят");
             for (auto control : buttons[side]) EnableWindow(control, FALSE);
         }
     }
@@ -289,11 +471,20 @@ struct App {
             return;
         }
         clear(Page::Done);
+        title(L"Итоги матча", L"Сыграйте ещё раз с новым набором вопросов");
+        card(26, 160, 828, 233);
         label(scores[0] == scores[1] ? L"Ничья" : L"Победитель — " + names[scores[0] > scores[1] ? 0 : 1],
-              28, 65, 753, 32, SS_CENTER);
-        label(names[0] + L"   " + std::to_wstring(scores[0]) + L" : " +
-              std::to_wstring(scores[1]) + L"   " + names[1], 28, 114, 753, 36, SS_CENTER);
-        button(L"Сыграть ещё", Again, 296, 180, 218);
+              52, 187, 776, 42, theme::Text::Heading, theme::Deep, DT_CENTER);
+        card(48, 248, 372, 112, theme::Soft, CLR_INVALID, 15);
+        card(460, 248, 372, 112, theme::Pink, CLR_INVALID, 15);
+        for (int side = 0; side < 2; ++side) {
+            int x = side ? 473 : 61;
+            auto color = side ? theme::Rose : theme::Deep;
+            label(names[side], x, 266, 346, 26, theme::Text::Strong, color, DT_CENTER);
+            label(std::to_wstring(scores[side]) + L" очков", x, 309, 346, 36, theme::Text::Heading, color, DT_CENTER);
+        }
+        card(26, 414, 828, 72);
+        button(L"Сыграть ещё", Again, 311, 427, 258, 46);
     }
 
     bool key(WPARAM vk, LPARAM flags) {
@@ -337,6 +528,29 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             app->command(LOWORD(w));
             return 0;
         }
+        if (app && msg == WM_PAINT) {
+            PAINTSTRUCT context{};
+            auto dc = BeginPaint(window, &context);
+            app->paint(dc);
+            EndPaint(window, &context);
+            return 0;
+        }
+        if (app && msg == WM_PRINTCLIENT) { app->paint(reinterpret_cast<HDC>(w)); return 0; }
+        if (app && msg == WM_ERASEBKGND) return 1;
+        if (app && msg == WM_COMMAND && LOWORD(w) == 300 && HIWORD(w) == CBN_SELCHANGE) {
+            InvalidateRect(reinterpret_cast<HWND>(l), nullptr, FALSE);
+            return 0;
+        }
+        if (app && msg == WM_DRAWITEM) {
+            app->draw_button(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
+            return TRUE;
+        }
+        if (app && msg == WM_CTLCOLOREDIT) {
+            auto dc = reinterpret_cast<HDC>(w);
+            SetBkColor(dc, theme::Input);
+            SetTextColor(dc, theme::Ink);
+            return reinterpret_cast<LRESULT>(app->assets.field);
+        }
         if (app && msg == WM_TIMER) { app->tick(); return 0; }
         if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
     } catch (const std::exception& error) {
@@ -355,7 +569,7 @@ void make_window(App& app) {
     type.lpszClassName = L"Tupilka";
     if (!RegisterClassW(&type)) throw std::runtime_error("Register window");
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rect{0, 0, 810, 555};
+    RECT rect{0, 0, 880, 626};
     AdjustWindowRect(&rect, style, FALSE);
     if (!CreateWindowW(type.lpszClassName, L"Tupilka", style, CW_USEDEFAULT, CW_USEDEFAULT,
                        rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, app.instance, &app))
