@@ -269,6 +269,11 @@ struct App {
                 ink = theme::Muted;
             }
         }
+        if (id == Start && (item.itemState & ODS_DISABLED)) {
+            fill = theme::Input;
+            ink = theme::Muted;
+            border = theme::Line;
+        }
         if ((item.itemState & ODS_SELECTED) && fill == theme::Violet) fill = theme::Deep;
         auto rect = item.rcItem;
         auto background = CreateSolidBrush(id == Fullscreen && page == Page::Playing ? theme::Page : theme::White);
@@ -377,7 +382,7 @@ struct App {
         count_box = combo(48, 247, 126, PlayerCount);
         for (int i = 1; i <= MaxPlayers; ++i) option(count_box, std::to_wstring(i));
         SendMessageW(count_box, CB_SETCURSEL, player_count - 1, 0);
-        std::wstring topic_label = L"Все темы";
+        std::wstring topic_label = L"Выбрать темы";
         if (topic_selection.size() == 1) topic_label = *topic_selection.begin();
         else if (!topic_selection.empty()) topic_label = L"Выбрано тем: " + std::to_wstring(topic_selection.size());
         button(topic_label + L"   ▾", OpenTopics, 197, 246, 384, 40);
@@ -395,7 +400,8 @@ struct App {
             label(name + L"  ·  " + keys, x, y, 380, 23, theme::Text::Strong, PlayerInk[i]);
             fields[i] = edit(names[i].empty() ? name : names[i], 24, x, y + 24, 382);
         }
-        button(L"Начать матч", Start, 48, 492, 238, 45);
+        auto launch = button(L"Начать матч", Start, 48, 492, 238, 45);
+        EnableWindow(launch, !topic_selection.empty());
         button(L"Банк вопросов", Bank, 301, 492, 200, 45);
         fullscreen_button(494);
         label(L"Enter или пробел — следующий раунд после показа ответа", 48, 581, 780, 24,
@@ -433,11 +439,11 @@ struct App {
             auto item = SendMessageW(topic_box, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
             if (item == LB_ERR || item == LB_ERRSPACE) continue;
             categories.push_back(category);
-            if (topic_selection.empty() || topic_selection.contains(category))
+            if (topic_selection.contains(category))
                 SendMessageW(topic_box, LB_SETSEL, TRUE, item);
         }
         button(L"Применить", ApplyTopics, 48, 516, 207);
-        button(L"Все темы", AllTopics, 272, 516, 166);
+        button(L"Выбрать все", AllTopics, 272, 516, 166);
         button(L"Назад", Back, 688, 516, 144);
         SetFocus(topic_box);
     }
@@ -450,7 +456,6 @@ struct App {
             message(L"Выберите хотя бы одну тему.", MB_ICONWARNING);
             return;
         }
-        if (selection.size() == categories.size()) selection.clear();
         topic_selection = std::move(selection);
         setup();
     }
@@ -458,7 +463,7 @@ struct App {
     void build_match() {
         std::map<std::wstring, std::vector<Question>> groups;
         for (const auto& question : bank) {
-            if (topic_selection.empty() || topic_selection.contains(question.category))
+            if (topic_selection.contains(question.category))
                 groups[question.category].push_back(question);
         }
         std::vector<std::vector<Question>*> order;
@@ -553,6 +558,7 @@ struct App {
     }
 
     void start() {
+        if (topic_selection.empty()) return;
         auto duration = value(timer_field);
         if (duration.empty() || duration.find_first_not_of(L"0123456789") != std::wstring::npos ||
             std::stoi(duration) < 5 || std::stoi(duration) > 180) {
@@ -714,7 +720,7 @@ struct App {
         case Bank: remember_setup(); editor(); break;
         case OpenTopics: topics(); break;
         case ApplyTopics: apply_topics(); break;
-        case AllTopics: topic_selection.clear(); setup(); break;
+        case AllTopics: SendMessageW(topic_box, LB_SETSEL, TRUE, -1); break;
         case Save: save_question(); break;
         case Import: import_questions(); break;
         case Next: next(); break;
@@ -862,8 +868,11 @@ int self_test(HINSTANCE instance) {
     auto imported = parse(encode(L"Природа\tУ какого дерева есть жёлуди?\tБерёза\tДуб\tЕль\tРябина\t2\r\n"));
     if (app.append(imported) != 1 || app.append(imported) != 0) return 4;
     app.setup();
+    if (IsWindowEnabled(GetDlgItem(app.window, Start))) return 18;
+    app.start();
+    if (app.page != Page::Setup) return 19;
     app.topics();
-    SendMessageW(app.topic_box, LB_SETSEL, FALSE, -1);
+    if (SendMessageW(app.topic_box, LB_GETSELCOUNT, 0, 0) != 0) return 20;
     for (size_t i = 0; i < app.categories.size(); ++i) {
         const auto& category = app.categories[i];
         if (category == L"Кино и сериалы" || category == L"Еда и напитки")
@@ -880,7 +889,11 @@ int self_test(HINSTANCE instance) {
     }
     if (prompts.size() != 30 || category_counts.size() != 2 ||
         category_counts[L"Кино и сериалы"] != 15 || category_counts[L"Еда и напитки"] != 15) return 17;
-    app.topic_selection.clear();
+    app.topics();
+    if (SendMessageW(app.topic_box, LB_GETSELCOUNT, 0, 0) != 2) return 21;
+    app.command(AllTopics);
+    app.apply_topics();
+    if (app.topic_selection.size() != app.categories.size()) return 22;
     for (int count = 1; count <= MaxPlayers; ++count) {
         app.setup();
         SendMessageW(app.count_box, CB_SETCURSEL, count - 1, 0);
