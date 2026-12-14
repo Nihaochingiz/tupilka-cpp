@@ -24,7 +24,7 @@ inline constexpr COLORREF Pink = RGB(252, 237, 245);
 inline constexpr COLORREF Green = RGB(26, 107, 71);
 inline constexpr COLORREF Mint = RGB(228, 248, 238);
 inline constexpr COLORREF Error = RGB(151, 53, 65);
-inline constexpr COLORREF Blush = RGB(255, 237, 239);
+inline constexpr COLORREF Incorrect = RGB(163, 33, 67);
 
 enum class Text { Caption, Body, Strong, Heading, Title };
 

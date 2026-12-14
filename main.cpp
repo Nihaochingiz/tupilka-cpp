@@ -4,6 +4,7 @@
 #include <commdlg.h>
 #include <commctrl.h>
 #include <chrono>
+#include <xinput.h>
 #include <map>
 
 using Clock = std::chrono::steady_clock;
@@ -12,6 +13,8 @@ using namespace std::chrono_literals;
 namespace {
 enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Fullscreen, OpenTopics, ApplyTopics, AllTopics, Answer = 200, Combo = 300, PlayerCount, TopicList };
 constexpr int MaxPlayers = 4;
+constexpr std::array<WORD, 4> GamepadAnswers{XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B,
+                                            XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y};
 constexpr int AppIconResource = 1;
 constexpr int UpdatePlayers = WM_APP + 1;
 constexpr int LayoutWidth = 880;
@@ -73,6 +76,7 @@ struct App {
     std::array<HWND, 6> fields{};
     std::array<std::wstring, MaxPlayers> names{};
     std::array<int, MaxPlayers> answers{}, scores{};
+    std::array<WORD, MaxPlayers> previous_gamepads{};
     int player_count = 2;
     std::array<size_t, MaxPlayers> status{};
     std::array<std::array<HWND, 4>, MaxPlayers> buttons{};
@@ -273,9 +277,9 @@ struct App {
                 ink = theme::Green;
                 border = RGB(164, 220, 187);
             } else if (page == Page::Review && choice == answers[side]) {
-                fill = theme::Blush;
-                ink = theme::Error;
-                border = RGB(234, 183, 191);
+                fill = theme::Incorrect;
+                ink = theme::White;
+                border = theme::Error;
             } else if (item.itemState & ODS_DISABLED) {
                 ink = theme::Muted;
             }
@@ -615,9 +619,12 @@ struct App {
             label(names[side], x + 13, 233, width - 26, 31, theme::Text::Heading, PlayerInk[side], DT_SINGLELINE | DT_END_ELLIPSIS);
             card(x + 13, 264, 96, 25, PlayerTint[side], CLR_INVALID, 12);
             label(std::to_wstring(scores[side]) + L" очков", x + 13, 268, 96, 20, theme::Text::Caption, PlayerInk[side], DT_CENTER);
-            auto text = review ? (answers[side] < 0 ? L"Время вышло" : answers[side] == q.correct ? L"Верно · +100" : L"Неверно")
+            auto text = review ? (answers[side] < 0 ? L"Время вышло" : answers[side] == q.correct ? L"Верно · +100" : L"✕ Неправильно")
                                : L"Выбирайте ответ";
-            status[side] = label(text, x + 13, 293, width - 26, 21, theme::Text::Caption, theme::Muted);
+            const bool wrong = review && answers[side] >= 0 && answers[side] != q.correct;
+            status[side] = label(text, x + 13, 293, width - 26, 21,
+                                 wrong ? theme::Text::Strong : theme::Text::Caption,
+                                 wrong ? theme::Error : theme::Muted);
             for (int n = 0; n < 4; ++n) {
                 std::wstring caption = std::wstring(1, Keys[side][n]) + L"   " + q.choices[n];
                 if (review && n == q.correct) caption = L"✓  " + caption;
@@ -627,13 +634,38 @@ struct App {
         }
         if (review) {
             card(26, 545, 828, 55);
-            label(L"Enter или пробел", 49, 561, 470, 24, theme::Text::Body, theme::Muted);
+            label(L"Enter, пробел или Start на Xbox", 49, 561, 470, 24, theme::Text::Body, theme::Muted);
             button(round + 1 == match.size() ? L"Итоги матча" : L"Следующий раунд",
                    Next, 566, 551, 266, 43);
         } else {
+            label(L"Xbox: A, B, X, Y — варианты по порядку", 49, 561, 510, 24,
+                  theme::Text::Caption, theme::Muted);
             fullscreen_button(551);
             tick();
         }
+    }
+
+    void use_gamepad_buttons(const std::array<WORD, MaxPlayers>& current, bool focused) {
+        const auto phase = page;
+        for (int side = 0; side < MaxPlayers; ++side) {
+            const auto pressed = static_cast<WORD>(current[side] & ~previous_gamepads[side]);
+            previous_gamepads[side] = current[side];
+            if (!focused || side >= player_count) continue;
+            if (phase == Page::Review && (pressed & XINPUT_GAMEPAD_START)) next();
+            if (phase != Page::Playing) continue;
+            auto choice = std::find_if(GamepadAnswers.begin(), GamepadAnswers.end(),
+                [pressed](WORD button) { return (pressed & button) != 0; });
+            if (choice != GamepadAnswers.end()) answer(side, static_cast<int>(choice - GamepadAnswers.begin()));
+        }
+    }
+
+    void poll_gamepads() {
+        std::array<WORD, MaxPlayers> buttons{};
+        for (DWORD i = 0; i < buttons.size(); ++i) {
+            XINPUT_STATE state{};
+            if (XInputGetState(i, &state) == ERROR_SUCCESS) buttons[i] = state.Gamepad.wButtons;
+        }
+        use_gamepad_buttons(buttons, GetForegroundWindow() == window);
     }
 
     void tick() {
@@ -806,7 +838,11 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             SetTextColor(dc, theme::Ink);
             return reinterpret_cast<LRESULT>(app->assets.field);
         }
-        if (app && msg == WM_TIMER) { app->tick(); return 0; }
+        if (app && msg == WM_TIMER) {
+            if (w == 1) app->tick();
+            if (w == 2) app->poll_gamepads();
+            return 0;
+        }
         if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
     } catch (const std::exception& error) {
         app->message(L"Операция не выполнена: " + decode(error.what()), MB_ICONERROR);
@@ -945,6 +981,24 @@ int self_test(HINSTANCE instance) {
         app.key(VK_SPACE, 0);
         if (app.page != Page::Playing || app.round != 2) return 10;
     }
+    app.player_count = 1;
+    app.setup();
+    app.start();
+    const auto correct = app.match[0].correct;
+    const auto wrong = (correct + 1) % 4;
+    app.use_gamepad_buttons({GamepadAnswers[wrong]}, false);
+    if (app.answers[0] != -1) return 25;
+    app.use_gamepad_buttons({}, true);
+    app.use_gamepad_buttons({GamepadAnswers[wrong]}, true);
+    if (app.page != Page::Review || app.answers[0] != wrong || app.scores[0] != 0 ||
+        app.labels[app.status[0]].text != L"✕ Неправильно") return 26;
+    app.use_gamepad_buttons({static_cast<WORD>(XINPUT_GAMEPAD_START | GamepadAnswers[wrong])}, true);
+    if (app.page != Page::Playing || app.round != 1 || app.answers[0] != -1) return 27;
+    app.use_gamepad_buttons({static_cast<WORD>(XINPUT_GAMEPAD_START | GamepadAnswers[wrong])}, true);
+    if (app.answers[0] != -1) return 28;
+    app.use_gamepad_buttons({}, true);
+    app.use_gamepad_buttons({GamepadAnswers[app.match[1].correct]}, true);
+    if (app.page != Page::Review || app.scores[0] != 100) return 29;
     DestroyWindow(app.window);
     std::filesystem::remove(app.path);
     std::filesystem::remove(folder);
@@ -965,6 +1019,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         make_window(app);
         ShowWindow(app.window, show);
         SetTimer(app.window, 1, 125, nullptr);
+        SetTimer(app.window, 2, 16, nullptr);
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
             if (msg.message == WM_KEYDOWN && app.key(msg.wParam, msg.lParam)) continue;
