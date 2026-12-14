@@ -19,6 +19,7 @@ constexpr int AppIconResource = 1;
 constexpr int UpdatePlayers = WM_APP + 1;
 constexpr int LayoutWidth = 880;
 constexpr int LayoutHeight = 626;
+constexpr int TopicRowHeight = 45;
 constexpr DWORD WindowStyle = WS_OVERLAPPEDWINDOW;
 
 struct Child {
@@ -124,9 +125,12 @@ struct App {
         for (const auto& child : controls) {
             const auto rect = screen_rect(child.bounds);
             SendMessageW(child.handle, WM_SETFONT, reinterpret_cast<WPARAM>(assets.font(theme::Text::Body)), FALSE);
-            if (GetDlgCtrlID(child.handle) == Combo || GetDlgCtrlID(child.handle) == PlayerCount) {
+            const auto id = GetDlgCtrlID(child.handle);
+            if (id == Combo || id == PlayerCount) {
                 SendMessageW(child.handle, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), assets.pixels(32));
                 SendMessageW(child.handle, CB_SETITEMHEIGHT, 0, assets.pixels(23));
+            } else if (id == TopicList) {
+                SendMessageW(child.handle, LB_SETITEMHEIGHT, 0, assets.pixels(TopicRowHeight));
             }
             MoveWindow(child.handle, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, TRUE);
         }
@@ -310,10 +314,57 @@ struct App {
         InflateRect(&rect, -assets.pixels(11), 0);
         const bool isAnswer = id >= Answer && id < Answer + MaxPlayers * 4;
         UINT flags = isAnswer ? DT_LEFT | DT_WORDBREAK : DT_CENTER | DT_SINGLELINE;
+        if (id == OpenTopics) {
+            RECT chevron{rect.right - assets.pixels(25), rect.top, rect.right, rect.bottom};
+            theme::draw_text(item.hDC, assets, L"▾", chevron, theme::Text::Strong, ink,
+                             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            rect.right = chevron.left - assets.pixels(6);
+            flags = DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS;
+        }
         auto font = isAnswer && caption.size() > (player_count > 2 ? 42u : 65u) ? theme::Text::Caption : theme::Text::Strong;
         const auto height = theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags | DT_CALCRECT);
         rect.top += std::max<LONG>(0, (rect.bottom - rect.top - height) / 2);
         theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags);
+    }
+
+    void draw_topic(const DRAWITEMSTRUCT& item) const {
+        if (item.itemID >= categories.size()) return;
+        const auto px = [this](int value) { return assets.pixels(value); };
+        const bool selected = (item.itemState & ODS_SELECTED) != 0;
+        const bool focused = (item.itemState & ODS_FOCUS) != 0;
+        const auto bounds = item.rcItem;
+        FillRect(item.hDC, &bounds, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        const auto middle = (bounds.top + bounds.bottom) / 2;
+        RECT row{bounds.left + px(2), bounds.top + px(2), bounds.right - px(3), bounds.bottom - px(2)};
+        RECT check{row.left + px(10), middle - px(9), row.left + px(28), middle + px(9)};
+        RECT badge{row.right - px(66), middle - px(12), row.right - px(10), middle + px(12)};
+        {
+            Gdiplus::Graphics graphics(item.hDC);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            theme::rounded(graphics, row, px(8), selected ? theme::Soft : theme::White,
+                           selected || focused ? theme::Violet : theme::Line);
+            theme::rounded(graphics, check, px(4), selected ? theme::Violet : theme::White,
+                           selected ? theme::Violet : theme::Muted);
+            theme::rounded(graphics, badge, px(12), selected ? theme::White : theme::Input);
+        }
+        if (selected) {
+            theme::draw_text(item.hDC, assets, L"✓", check, theme::Text::Strong, theme::White,
+                             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        const auto& category = categories[item.itemID];
+        RECT name{check.right + px(10), row.top, badge.left - px(10), row.bottom};
+        const auto font = selected ? theme::Text::Strong : theme::Text::Body;
+        const auto ink = selected ? theme::Deep : theme::Ink;
+        constexpr UINT format = DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS;
+        const auto height = theme::draw_text(item.hDC, assets, category, name, font, ink, format | DT_CALCRECT);
+        name.top += std::max<LONG>(0, (name.bottom - name.top - height) / 2);
+        theme::draw_text(item.hDC, assets, category, name, font, ink, format);
+        theme::draw_text(item.hDC, assets, std::to_wstring(item.itemData), badge, theme::Text::Caption,
+                         selected ? theme::Deep : theme::Muted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (focused && !(item.itemState & ODS_NOFOCUSRECT)) {
+            InflateRect(&row, -px(3), -px(3));
+            DrawFocusRect(item.hDC, &row);
+        }
     }
 
     static LRESULT CALLBACK combo_paint(HWND control, UINT msg, WPARAM w, LPARAM l,
@@ -400,7 +451,7 @@ struct App {
         std::wstring topic_label = L"Выбрать темы";
         if (topic_selection.size() == 1) topic_label = *topic_selection.begin();
         else if (!topic_selection.empty()) topic_label = L"Выбрано тем: " + std::to_wstring(topic_selection.size());
-        button(topic_label + L"   ▾", OpenTopics, 197, 246, 384, 40);
+        button(topic_label, OpenTopics, 197, 246, 384, 54);
         timer_field = edit(timer_draft, 3, 604, 247, 228, ES_NUMBER);
         label(L"От 5 до 180 секунд", 604, 288, 228, 19, theme::Text::Caption, theme::Muted);
         for (int i = 0; i < player_count; ++i) {
@@ -446,14 +497,16 @@ struct App {
         std::map<std::wstring, size_t> counts;
         for (const auto& q : bank) ++counts[q.category];
         categories.clear();
-        topic_box = add(L"LISTBOX", L"", 48, 176, 784, 319,
-                        WS_TABSTOP | WS_VSCROLL | LBS_MULTIPLESEL | LBS_NOINTEGRALHEIGHT,
-                        TopicList, WS_EX_CLIENTEDGE);
+        topic_box = add(L"LISTBOX", L"", 48, 175, 784, 324,
+                        WS_TABSTOP | WS_VSCROLL | LBS_MULTIPLESEL | LBS_NOINTEGRALHEIGHT
+                            | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
+                        TopicList);
+        SendMessageW(topic_box, LB_SETITEMHEIGHT, 0, assets.pixels(TopicRowHeight));
         for (const auto& [category, count] : counts) {
-            auto text = category + L"  ·  " + std::to_wstring(count);
-            auto item = SendMessageW(topic_box, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+            auto item = SendMessageW(topic_box, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(category.c_str()));
             if (item == LB_ERR || item == LB_ERRSPACE) continue;
             categories.push_back(category);
+            SendMessageW(topic_box, LB_SETITEMDATA, item, static_cast<LPARAM>(count));
             if (topic_selection.contains(category))
                 SendMessageW(topic_box, LB_SETSEL, TRUE, item);
         }
@@ -829,8 +882,18 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (app && msg == WM_DRAWITEM) {
-            app->draw_button(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
-            return TRUE;
+            const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(l);
+            if (item.CtlType == ODT_LISTBOX && item.CtlID == TopicList) {
+                app->draw_topic(item);
+                return TRUE;
+            }
+            if (item.CtlType == ODT_BUTTON) {
+                app->draw_button(item);
+                return TRUE;
+            }
+        }
+        if (app && msg == WM_CTLCOLORLISTBOX && GetDlgCtrlID(reinterpret_cast<HWND>(l)) == TopicList) {
+            return reinterpret_cast<LRESULT>(GetStockObject(WHITE_BRUSH));
         }
         if (app && (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX)) {
             auto dc = reinterpret_cast<HDC>(w);
@@ -944,6 +1007,15 @@ int self_test(HINSTANCE instance) {
     if (app.page != Page::Setup) return 19;
     app.topics();
     if (SendMessageW(app.topic_box, LB_GETSELCOUNT, 0, 0) != 0) return 20;
+    const auto normal_row = SendMessageW(app.topic_box, LB_GETITEMHEIGHT, 0, 0);
+    if (normal_row != app.assets.pixels(TopicRowHeight)) return 32;
+    RECT topic_window{};
+    GetWindowRect(app.window, &topic_window);
+    SetWindowPos(app.window, nullptr, 0, 0, 640, 495, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    const auto compact_row = SendMessageW(app.topic_box, LB_GETITEMHEIGHT, 0, 0);
+    if (compact_row != app.assets.pixels(TopicRowHeight) || compact_row >= normal_row) return 33;
+    SetWindowPos(app.window, nullptr, 0, 0, topic_window.right - topic_window.left,
+                 topic_window.bottom - topic_window.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     for (size_t i = 0; i < app.categories.size(); ++i) {
         const auto& category = app.categories[i];
         if (category == L"Кино и сериалы" || category == L"Еда и напитки")
