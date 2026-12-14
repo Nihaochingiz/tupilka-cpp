@@ -886,7 +886,27 @@ int self_test(HINSTANCE instance) {
     auto folder = std::filesystem::temp_directory_path() / (L"tupilka-test-" + std::to_wstring(GetCurrentProcessId()));
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
-    if (app.bank.size() != 194) return 2;
+    if (app.bank.size() != 464) return 2;
+    for (const auto* topic : {
+             L"Поп-сцена России",
+             L"Автомобили",
+             L"Марки и бренды",
+             L"Вопросы для настоящих мужиков",
+             L"Вопросы для настоящих женщин",
+             L"География",
+             L"Литература: русские классики и мировая проза",
+             L"Наука и техника: изобретения и открытия",
+             L"Новый год и Рождество"}) {
+        app.topic_selection = {topic};
+        app.build_match();
+        std::set<std::wstring> distinct;
+        for (const auto& question : app.match) {
+            if (question.category != topic) return 30;
+            distinct.insert(question.prompt);
+        }
+        if (distinct.size() != 30) return 31;
+    }
+    app.topic_selection.clear();
     if (!GetClassLongPtrW(app.window, GCLP_HICON) || !GetClassLongPtrW(app.window, GCLP_HICONSM) ||
         !SendMessageW(app.window, WM_GETICON, ICON_BIG, 0) ||
         !SendMessageW(app.window, WM_GETICON, ICON_SMALL, 0)) return 23;
