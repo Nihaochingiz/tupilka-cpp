@@ -886,17 +886,11 @@ int self_test(HINSTANCE instance) {
     auto folder = std::filesystem::temp_directory_path() / (L"tupilka-test-" + std::to_wstring(GetCurrentProcessId()));
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
-    if (app.bank.size() != 464) return 2;
-    for (const auto* topic : {
-             L"Поп-сцена России",
-             L"Автомобили",
-             L"Марки и бренды",
-             L"Вопросы для настоящих мужиков",
-             L"Вопросы для настоящих женщин",
-             L"География",
-             L"Литература: русские классики и мировая проза",
-             L"Наука и техника: изобретения и открытия",
-             L"Новый год и Рождество"}) {
+    if (app.bank.size() != 586) return 2;
+    std::set<std::wstring> built_in_topics;
+    for (const auto& question : app.bank) built_in_topics.insert(question.category);
+    if (built_in_topics.size() != 19) return 2;
+    for (const auto& topic : built_in_topics) {
         app.topic_selection = {topic};
         app.build_match();
         std::set<std::wstring> distinct;
