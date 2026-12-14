@@ -949,11 +949,11 @@ int self_test(HINSTANCE instance) {
     auto folder = std::filesystem::temp_directory_path() / (L"tupilka-test-" + std::to_wstring(GetCurrentProcessId()));
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
-    if (app.bank.size() != 646) return 2;
+    if (app.bank.size() != 946) return 2;
     std::set<std::wstring> built_in_topics;
     for (const auto& question : app.bank) built_in_topics.insert(question.category);
-    if (built_in_topics.size() != 21 || !built_in_topics.contains(L"Вопросы для нежных дам") ||
-        !built_in_topics.contains(L"Русский рок") || !built_in_topics.contains(L"IT для всех")) return 2;
+    if (built_in_topics.size() != 31 || !built_in_topics.contains(L"Вопросы для нежных дам") ||
+        !built_in_topics.contains(L"Новый год") || !built_in_topics.contains(L"Рождество")) return 2;
     for (const auto& topic : built_in_topics) {
         app.topic_selection = {topic};
         app.build_match();
