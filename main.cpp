@@ -597,7 +597,7 @@ struct App {
     }
 
     void save_question() {
-        Question question{value(fields[0]), value(fields[1]), {},
+        Question question{canonical_category(value(fields[0])), value(fields[1]), {},
                           static_cast<int>(SendMessageW(correct_box, CB_GETCURSEL, 0, 0))};
         for (int i = 0; i < 4; ++i) question.choices[i] = value(fields[i + 2]);
         if (!valid(question)) {
@@ -949,10 +949,11 @@ int self_test(HINSTANCE instance) {
     auto folder = std::filesystem::temp_directory_path() / (L"tupilka-test-" + std::to_wstring(GetCurrentProcessId()));
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
-    if (app.bank.size() != 586) return 2;
+    if (app.bank.size() != 646) return 2;
     std::set<std::wstring> built_in_topics;
     for (const auto& question : app.bank) built_in_topics.insert(question.category);
-    if (built_in_topics.size() != 19) return 2;
+    if (built_in_topics.size() != 21 || !built_in_topics.contains(L"Вопросы для нежных дам") ||
+        !built_in_topics.contains(L"Русский рок") || !built_in_topics.contains(L"IT для всех")) return 2;
     for (const auto& topic : built_in_topics) {
         app.topic_selection = {topic};
         app.build_match();
@@ -993,13 +994,14 @@ int self_test(HINSTANCE instance) {
     if (app.fullscreen || !(GetWindowLongPtrW(app.window, GWL_STYLE) & WS_MAXIMIZEBOX) ||
         !EqualRect(&before, &restored)) return 15;
     app.editor();
-    const wchar_t* fields[] = {L"Тест", L"Сколько будет 2 + 2?", L"3", L"4", L"5", L"6"};
+    const wchar_t* fields[] = {L"Вопросы для настоящих женщин", L"Сколько будет 2 + 2?", L"3", L"4", L"5", L"6"};
     for (size_t i = 0; i < app.fields.size(); ++i) SetWindowTextW(app.fields[i], fields[i]);
     SendMessageW(app.correct_box, CB_SETCURSEL, 1, 0);
     app.save_question();
     auto stored = parse(read_file(app.path));
-    if (stored.size() != 1 || stored[0].correct != 1 || stored[0].category != L"Тест") return 3;
-    auto imported = parse(encode(L"Природа\tУ какого дерева есть жёлуди?\tБерёза\tДуб\tЕль\tРябина\t2\r\n"));
+    if (stored.size() != 1 || stored[0].correct != 1 || stored[0].category != L"Вопросы для нежных дам") return 3;
+    auto imported = parse(encode(L"вопросы для настоящих женщин\tУ какого дерева есть жёлуди?\tБерёза\tДуб\tЕль\tРябина\t2\r\n"));
+    if (imported.size() != 1 || imported[0].category != L"Вопросы для нежных дам") return 34;
     if (app.append(imported) != 1 || app.append(imported) != 0) return 4;
     app.setup();
     if (IsWindowEnabled(GetDlgItem(app.window, Start))) return 18;

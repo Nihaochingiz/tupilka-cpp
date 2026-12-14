@@ -29,6 +29,15 @@ inline std::wstring trim(const std::wstring& value) {
     return value.substr(from, value.find_last_not_of(L" \t\r\n") - from + 1);
 }
 
+inline std::wstring canonical_category(std::wstring category) {
+    constexpr auto previous = L"Вопросы для настоящих женщин";
+    constexpr auto current = L"Вопросы для нежных дам";
+    if (CompareStringOrdinal(category.c_str(), -1, previous, -1, TRUE) == CSTR_EQUAL ||
+        CompareStringOrdinal(category.c_str(), -1, current, -1, TRUE) == CSTR_EQUAL)
+        return current;
+    return category;
+}
+
 inline bool valid(const Question& question) {
     auto field = [](const std::wstring& value, size_t limit) {
         return !value.empty() && value.size() <= limit &&
@@ -76,7 +85,7 @@ inline std::vector<Question> parse(const std::string& bytes) {
         while (std::getline(columns, value, L'\t')) values.push_back(trim(value));
         if (line.back() == L'\t') values.emplace_back();
         if (values.size() == 7 && values[6].size() == 1 && values[6][0] >= L'1' && values[6][0] <= L'4') {
-            Question question{values[0], values[1], {values[2], values[3], values[4], values[5]}, values[6][0] - L'1'};
+            Question question{canonical_category(values[0]), values[1], {values[2], values[3], values[4], values[5]}, values[6][0] - L'1'};
             if (valid(question)) {
                 result.push_back(std::move(question));
                 continue;
