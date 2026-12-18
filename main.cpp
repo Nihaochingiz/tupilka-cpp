@@ -13,6 +13,7 @@ using namespace std::chrono_literals;
 namespace {
 enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Fullscreen, OpenTopics, ApplyTopics, AllTopics, Answer = 200, Combo = 300, PlayerCount, TopicList };
 constexpr int MaxPlayers = 4;
+constexpr size_t QuestionsPerCategory = 30;
 constexpr std::array<WORD, 4> GamepadAnswers{XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B,
                                             XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y};
 constexpr int AppIconResource = 1;
@@ -82,13 +83,14 @@ struct App {
     std::array<size_t, MaxPlayers> status{};
     std::array<std::array<HWND, 4>, MaxPlayers> buttons{};
     std::mt19937 random{std::random_device{}()};
-    HWND timer_field{}, topic_box{}, correct_box{}, count_box{};
+    HWND timer_field{}, length_field{}, topic_box{}, correct_box{}, count_box{};
     size_t clock_label{};
     Page page = Page::Setup;
     Clock::time_point deadline{};
     unsigned round = 0;
     int seconds = 20;
     std::wstring timer_draft = L"20";
+    std::wstring length_draft;
     bool test = false;
 
     App(HINSTANCE handle, std::filesystem::path storage, bool quiet = false)
@@ -436,6 +438,11 @@ struct App {
         if (!test) MessageBoxW(window, text.c_str(), L"Tupilka", MB_OK | flags);
     }
 
+    size_t available_questions() const {
+        return static_cast<size_t>(std::count_if(bank.begin(), bank.end(),
+            [this](const Question& question) { return topic_selection.contains(question.category); }));
+    }
+
     void setup() {
         clear(Page::Setup);
         SetWindowTextW(window, L"Tupilka — викторина");
@@ -443,17 +450,26 @@ struct App {
         card(26, 155, 828, 407);
         label(L"Настройки матча", 48, 172, 780, 34, theme::Text::Heading);
         label(L"Игроков", 48, 223, 125, 23, theme::Text::Strong);
-        label(L"Темы матча", 197, 223, 375, 23, theme::Text::Strong);
-        label(L"Время на ответ, секунды", 604, 223, 225, 23, theme::Text::Strong);
+        label(L"Темы матча", 197, 223, 302, 23, theme::Text::Strong);
+        label(L"Время ответа, с", 515, 223, 130, 23, theme::Text::Strong);
+        label(L"Вопросов на матч", 662, 223, 170, 23, theme::Text::Strong);
         count_box = combo(48, 247, 126, PlayerCount);
         for (int i = 1; i <= MaxPlayers; ++i) option(count_box, std::to_wstring(i));
         SendMessageW(count_box, CB_SETCURSEL, player_count - 1, 0);
         std::wstring topic_label = L"Выбрать темы";
         if (topic_selection.size() == 1) topic_label = *topic_selection.begin();
         else if (!topic_selection.empty()) topic_label = L"Выбрано тем: " + std::to_wstring(topic_selection.size());
-        button(topic_label, OpenTopics, 197, 246, 384, 54);
-        timer_field = edit(timer_draft, 3, 604, 247, 228, ES_NUMBER);
-        label(L"От 5 до 180 секунд", 604, 288, 228, 19, theme::Text::Caption, theme::Muted);
+        button(topic_label, OpenTopics, 197, 246, 300, 54);
+        timer_field = edit(timer_draft, 3, 515, 247, 128, ES_NUMBER);
+        label(L"От 5 до 180 секунд", 515, 288, 132, 19, theme::Text::Caption, theme::Muted);
+        length_field = edit(length_draft, 8, 662, 247, 170, ES_NUMBER);
+        auto available = available_questions();
+        auto automatic = std::min(available, topic_selection.size() * QuestionsPerCategory);
+        if (automatic) {
+            auto placeholder = L"Авто: " + std::to_wstring(automatic);
+            SendMessageW(length_field, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(placeholder.c_str()));
+            label(L"Доступно: " + std::to_wstring(available), 662, 288, 170, 19, theme::Text::Caption, theme::Muted);
+        }
         for (int i = 0; i < player_count; ++i) {
             int x = i % 2 ? 450 : 48;
             int y = 316 + (i / 2) * 70;
@@ -478,6 +494,7 @@ struct App {
     void remember_setup() {
         for (int i = 0; i < player_count; ++i) names[i] = value(fields[i]);
         timer_draft = value(timer_field);
+        length_draft = value(length_field);
     }
 
     void update_players() {
@@ -528,7 +545,8 @@ struct App {
         setup();
     }
 
-    void build_match() {
+    void build_match(size_t limit = 0) {
+        if (!limit) limit = topic_selection.size() * QuestionsPerCategory;
         std::map<std::wstring, std::vector<Question>> groups;
         for (const auto& question : bank) {
             if (topic_selection.contains(question.category))
@@ -540,12 +558,12 @@ struct App {
             order.push_back(&questions);
         }
         match.clear();
-        while (!order.empty() && match.size() < 30) {
+        while (!order.empty() && match.size() < limit) {
             std::shuffle(order.begin(), order.end(), random);
             for (auto* questions : order) {
                 match.push_back(std::move(questions->back()));
                 questions->pop_back();
-                if (match.size() == 30) break;
+                if (match.size() == limit) break;
             }
             std::erase_if(order, [](const auto* questions) { return questions->empty(); });
         }
@@ -640,9 +658,22 @@ struct App {
                 return;
             }
         }
+        auto requested = value(length_field);
+        size_t limit = 0;
+        if (!requested.empty()) {
+            auto available = available_questions();
+            if (requested.size() <= 8 && requested.find_first_not_of(L"0123456789") == std::wstring::npos)
+                limit = std::stoul(requested);
+            if (limit == 0 || limit > available) {
+                message(L"Введите количество вопросов от 1 до " + std::to_wstring(available) + L".", MB_ICONWARNING);
+                SetFocus(length_field);
+                return;
+            }
+        }
         seconds = std::stoi(duration);
         timer_draft = duration;
-        build_match();
+        length_draft = requested;
+        build_match(limit);
         round = 0;
         scores = {};
         play();
@@ -1020,11 +1051,12 @@ int self_test(HINSTANCE instance) {
                  topic_window.bottom - topic_window.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     for (size_t i = 0; i < app.categories.size(); ++i) {
         const auto& category = app.categories[i];
-        if (category == L"Кино и сериалы" || category == L"Еда и напитки")
+        if (category == L"Кино и сериалы" || category == L"Еда и напитки" ||
+            category == L"Русское кино и сериалы" || category == L"Кухня народов мира")
             SendMessageW(app.topic_box, LB_SETSEL, TRUE, i);
     }
     app.apply_topics();
-    if (app.topic_selection.size() != 2) return 16;
+    if (app.topic_selection.size() != 4) return 16;
     app.build_match();
     std::map<std::wstring, int> category_counts;
     std::set<std::wstring> prompts;
@@ -1032,10 +1064,11 @@ int self_test(HINSTANCE instance) {
         ++category_counts[q.category];
         prompts.insert(q.prompt);
     }
-    if (prompts.size() != 30 || category_counts.size() != 2 ||
-        category_counts[L"Кино и сериалы"] != 15 || category_counts[L"Еда и напитки"] != 15) return 17;
+    if (prompts.size() != 120 || category_counts.size() != 4 ||
+        !std::all_of(category_counts.begin(), category_counts.end(),
+            [](const auto& entry) { return entry.second == QuestionsPerCategory; })) return 17;
     app.topics();
-    if (SendMessageW(app.topic_box, LB_GETSELCOUNT, 0, 0) != 2) return 21;
+    if (SendMessageW(app.topic_box, LB_GETSELCOUNT, 0, 0) != 4) return 21;
     SendMessageW(app.topic_box, LB_SETSEL, FALSE, -1);
     for (size_t i = 0; i < app.categories.size(); ++i)
         if (app.categories[i] == L"Ностальгия по 2000-м") SendMessageW(app.topic_box, LB_SETSEL, TRUE, i);
@@ -1052,8 +1085,9 @@ int self_test(HINSTANCE instance) {
         SendMessageW(app.count_box, CB_SETCURSEL, count - 1, 0);
         app.update_players();
         SetWindowTextW(app.timer_field, L"7");
+        SetWindowTextW(app.length_field, L"37");
         app.start();
-        if (app.match.size() != 30 || app.seconds != 7 || app.player_count != count) return 5;
+        if (app.match.size() != 37 || app.seconds != 7 || app.player_count != count) return 5;
         auto correct = app.match[0].correct;
         for (int side = 0; side < count; ++side) {
             if (app.page != Page::Playing) return 6;
