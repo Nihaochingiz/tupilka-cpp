@@ -567,7 +567,6 @@ struct App {
             }
             std::erase_if(order, [](const auto* questions) { return questions->empty(); });
         }
-        std::shuffle(match.begin(), match.end(), random);
         for (auto& q : match) shuffle_choices(q, random);
     }
 
@@ -1067,6 +1066,11 @@ int self_test(HINSTANCE instance) {
     if (prompts.size() != 120 || category_counts.size() != 4 ||
         !std::all_of(category_counts.begin(), category_counts.end(),
             [](const auto& entry) { return entry.second == QuestionsPerCategory; })) return 17;
+    std::set<std::wstring> group_topics;
+    for (size_t i = 0; i < app.match.size(); ++i) {
+        if (i % app.topic_selection.size() == 0) group_topics.clear();
+        if (!group_topics.insert(app.match[i].category).second) return 35;
+    }
     app.topics();
     if (SendMessageW(app.topic_box, LB_GETSELCOUNT, 0, 0) != 4) return 21;
     SendMessageW(app.topic_box, LB_SETSEL, FALSE, -1);
