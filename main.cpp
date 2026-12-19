@@ -298,16 +298,16 @@ struct App {
     void draw_button(const DRAWITEMSTRUCT& item) const {
         COLORREF fill = theme::Violet, ink = theme::White, border = CLR_INVALID;
         auto id = item.CtlID;
-        if (id == Bank || id == Back || id == Import || id == Fullscreen || id == OpenTopics || id == AllTopics) {
+        if (id == Bank || id == Back || id == Import || id == Next ||
+            id == Fullscreen || id == OpenTopics || id == AllTopics) {
             fill = theme::Soft;
             ink = theme::Deep;
+            if (id == Fullscreen || id == Next) border = theme::Line;
         }
-        if (winter) {
-            if (fill == theme::Violet) fill = RGB(166, 35, 57);
-            else {
-                fill = RGB(227, 247, 239);
-                ink = RGB(16, 100, 84);
-            }
+        if (id == ToggleTheme) {
+            fill = (item.itemState & ODS_SELECTED) ? theme::Soft : theme::White;
+            ink = theme::Deep;
+            border = RGB(197, 181, 238);
         }
         if (id >= Answer && id < Answer + MaxPlayers * 4) {
             unsigned side = (id - Answer) / 4;
