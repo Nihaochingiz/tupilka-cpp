@@ -11,8 +11,9 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 namespace {
-enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Fullscreen, OpenTopics, ApplyTopics, AllTopics, Answer = 200, Combo = 300, PlayerCount, TopicList };
+enum Id { Start = 100, Bank, Back, Import, Save, Next, Again, Fullscreen, ToggleTheme, OpenTopics, ApplyTopics, AllTopics, Answer = 200, Combo = 300, PlayerCount, TopicList };
 constexpr int MaxPlayers = 4;
+constexpr int AnswerHeight = 55;
 constexpr size_t QuestionsPerCategory = 30;
 constexpr std::array<WORD, 4> GamepadAnswers{XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B,
                                             XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y};
@@ -38,6 +39,7 @@ struct Card {
     RECT bounds;
     COLORREF fill, border;
     int radius;
+    bool header;
 };
 
 struct Label {
@@ -46,6 +48,7 @@ struct Label {
     theme::Text style;
     COLORREF color;
     UINT align;
+    COLORREF winter_ink;
 };
 
 std::wstring value(HWND control) {
@@ -65,6 +68,22 @@ struct App {
     std::vector<Child> controls;
     int offset_x = 0, offset_y = 0;
     bool fullscreen = false;
+    bool winter = false;
+    std::filesystem::path settings() const { return path.parent_path() / L"settings.ini"; }
+
+    const wchar_t* theme_caption() const {
+        return winter ? L"Обычная тема · F9" : L"Новогодняя тема · F9";
+    }
+
+    void toggle_theme() {
+        winter = !winter;
+        if (auto control = GetDlgItem(window, ToggleTheme)) SetWindowTextW(control, theme_caption());
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        std::error_code error;
+        std::filesystem::create_directories(path.parent_path(), error);
+        if (error || !WritePrivateProfileStringW(L"UI", L"Winter", winter ? L"1" : L"0", settings().c_str()))
+            message(L"Не удалось сохранить выбор оформления.", MB_ICONWARNING);
+    }
     LONG_PTR windowed_style = WindowStyle;
     WINDOWPLACEMENT saved_placement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     HDC back_dc = nullptr;
@@ -95,6 +114,7 @@ struct App {
 
     App(HINSTANCE handle, std::filesystem::path storage, bool quiet = false)
         : instance(handle), path(std::move(storage)), bank(built_in(handle)), test(quiet) {
+        winter = GetPrivateProfileIntW(L"UI", L"Winter", 0, settings().c_str()) != 0;
         if (std::filesystem::exists(path)) {
             custom = parse(read_file(path));
             bank.insert(bank.end(), custom.begin(), custom.end());
@@ -192,13 +212,14 @@ struct App {
     }
 
     void card(int x, int y, int w, int h, COLORREF fill = theme::White,
-              COLORREF border = theme::Line, int radius = 20) {
-        cards.push_back({{x, y, x + w, y + h}, fill, border, radius});
+              COLORREF border = theme::Line, int radius = 20, bool header = false) {
+        cards.push_back({{x, y, x + w, y + h}, fill, border, radius, header});
     }
 
     size_t label(const std::wstring& text, int x, int y, int w, int h = 22,
-                 theme::Text font = theme::Text::Body, COLORREF color = theme::Ink, UINT align = DT_LEFT | DT_WORDBREAK) {
-        labels.push_back({{x, y, x + w, y + h}, text, font, color, align});
+                 theme::Text font = theme::Text::Body, COLORREF color = theme::Ink, UINT align = DT_LEFT | DT_WORDBREAK,
+                 COLORREF winter_ink = CLR_INVALID) {
+        labels.push_back({{x, y, x + w, y + h}, text, font, color, align, winter_ink});
         return labels.size() - 1;
     }
 
@@ -209,9 +230,9 @@ struct App {
     }
 
     void title(const std::wstring& name, const std::wstring& description) {
-        card(26, 22, 828, 116, theme::Soft, CLR_INVALID, 24);
-        label(name, 49, 39, 776, 54, theme::Text::Title, theme::Deep);
-        label(description, 51, 98, 770, 24, theme::Text::Body, theme::Muted);
+        card(26, 22, 828, 116, theme::Soft, CLR_INVALID, 24, true);
+        label(name, 49, 39, 776, 54, theme::Text::Title, theme::Deep, DT_LEFT, theme::White);
+        label(description, 51, 98, 530, 24, theme::Text::Body, theme::Muted, DT_LEFT, theme::White);
     }
 
     void fullscreen_button(int y) {
@@ -249,19 +270,28 @@ struct App {
         {
             Gdiplus::Graphics graphics(back_dc);
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            graphics.Clear(theme::color(theme::Page));
-            for (const auto& item : cards)
-                theme::rounded(graphics, screen_rect(item.bounds), assets.pixels(item.radius), item.fill, item.border);
+            if (winter) theme::snowfall(graphics, client, assets);
+            else graphics.Clear(theme::color(theme::Page));
+            for (const auto& item : cards) {
+                const bool header = winter && item.header;
+                const bool scene = header && page != Page::Playing && page != Page::Review;
+                theme::rounded(graphics, screen_rect(item.bounds), assets.pixels(item.radius),
+                               header ? RGB(8, 41, 61) : item.fill,
+                               header ? RGB(119, 190, 196) : item.border,
+                               scene ? assets.scene.get() : nullptr);
+            }
             if (page == Page::Playing) {
                 RECT track{223, 180, 657, 188};
                 theme::rounded(graphics, screen_rect(track), assets.pixels(4), theme::Soft);
                 auto fraction = std::clamp(std::chrono::duration<double>(deadline - Clock::now()).count() / seconds, 0.0, 1.0);
                 track.right = track.left + static_cast<LONG>(434 * fraction);
-                theme::rounded(graphics, screen_rect(track), assets.pixels(4), theme::Violet);
+                theme::rounded(graphics, screen_rect(track), assets.pixels(4), winter ? RGB(235, 159, 45) : theme::Violet);
             }
         }
-        for (const auto& item : labels)
-            theme::draw_text(back_dc, assets, item.text, screen_rect(item.bounds), item.style, item.color, item.align);
+        for (const auto& item : labels) {
+            auto ink = winter && item.winter_ink != CLR_INVALID ? item.winter_ink : item.color;
+            theme::draw_text(back_dc, assets, item.text, screen_rect(item.bounds), item.style, ink, item.align);
+        }
         BitBlt(target, 0, 0, client.right, client.bottom, back_dc, 0, 0, SRCCOPY);
     }
 
@@ -271,6 +301,13 @@ struct App {
         if (id == Bank || id == Back || id == Import || id == Fullscreen || id == OpenTopics || id == AllTopics) {
             fill = theme::Soft;
             ink = theme::Deep;
+        }
+        if (winter) {
+            if (fill == theme::Violet) fill = RGB(166, 35, 57);
+            else {
+                fill = RGB(227, 247, 239);
+                ink = RGB(16, 100, 84);
+            }
         }
         if (id >= Answer && id < Answer + MaxPlayers * 4) {
             unsigned side = (id - Answer) / 4;
@@ -297,7 +334,7 @@ struct App {
         }
         if ((item.itemState & ODS_SELECTED) && fill == theme::Violet) fill = theme::Deep;
         auto rect = item.rcItem;
-        auto background = CreateSolidBrush(id == Fullscreen && page == Page::Playing ? theme::Page : theme::White);
+        auto background = CreateSolidBrush(id == Fullscreen && page == Page::Playing ? (winter ? RGB(17, 83, 97) : theme::Page) : theme::White);
         FillRect(item.hDC, &rect, background);
         DeleteObject(background);
         {
@@ -324,7 +361,14 @@ struct App {
             flags = DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS;
         }
         auto font = isAnswer && caption.size() > (player_count > 2 ? 42u : 65u) ? theme::Text::Caption : theme::Text::Strong;
-        const auto height = theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags | DT_CALCRECT);
+        auto height = theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags | DT_CALCRECT);
+        if (isAnswer) {
+            for (auto smaller : {theme::Text::Caption, theme::Text::Compact, theme::Text::Small}) {
+                if (height <= rect.bottom - rect.top) break;
+                font = smaller;
+                height = theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags | DT_CALCRECT);
+            }
+        }
         rect.top += std::max<LONG>(0, (rect.bottom - rect.top - height) / 2);
         theme::draw_text(item.hDC, assets, caption, rect, font, ink, flags);
     }
@@ -448,7 +492,8 @@ struct App {
         SetWindowTextW(window, L"Tupilka — викторина");
         title(L"Tupilka", L"Викторина для одного–четырёх игроков на одном экране");
         card(26, 155, 828, 407);
-        label(L"Настройки матча", 48, 172, 780, 34, theme::Text::Heading);
+        button(theme_caption(), ToggleTheme, 592, 166, 240, 40);
+        label(L"Настройки матча", 48, 172, 520, 34, theme::Text::Heading);
         label(L"Игроков", 48, 223, 125, 23, theme::Text::Strong);
         label(L"Темы матча", 197, 223, 302, 23, theme::Text::Strong);
         label(L"Время ответа, с", 515, 223, 130, 23, theme::Text::Strong);
@@ -487,7 +532,7 @@ struct App {
         button(L"Банк вопросов", Bank, 301, 492, 200, 45);
         fullscreen_button(494);
         label(L"Enter или пробел — следующий раунд после показа ответа", 48, 581, 780, 24,
-              theme::Text::Caption, theme::Muted);
+              theme::Text::Caption, theme::Muted, DT_LEFT, theme::White);
         SetFocus(count_box);
     }
 
@@ -688,31 +733,31 @@ struct App {
         clear(review ? Page::Review : Page::Playing);
         SetFocus(window);
         const auto& q = match.at(round);
-        card(26, 22, 828, 181, theme::Soft, CLR_INVALID, 24);
+        card(26, 22, 828, 181, theme::Soft, CLR_INVALID, 24, true);
         label(L"Раунд " + std::to_wstring(round + 1) + L" из " + std::to_wstring(match.size()) +
-              L"   ·   " + q.category, 52, 39, 776, 24, theme::Text::Strong, theme::Deep, DT_CENTER);
+              L"   ·   " + q.category, 52, 39, 776, 24, theme::Text::Strong, theme::Deep, DT_CENTER, theme::White);
         label(q.prompt, 54, 72, 772, 76, q.prompt.size() > 115 ? theme::Text::Body : theme::Text::Heading,
-              theme::Ink, DT_CENTER | DT_WORDBREAK);
+              theme::Ink, DT_CENTER | DT_WORDBREAK, theme::White);
         clock_label = label(review ? L"Правильный ответ: " + q.choices[q.correct] : L"", 53, 147, 774, 38,
-                            theme::Text::Strong, review ? theme::Green : theme::Deep, DT_CENTER | DT_WORDBREAK);
+                            theme::Text::Strong, review ? theme::Green : theme::Deep, DT_CENTER | DT_WORDBREAK, RGB(255, 225, 160));
         for (int side = 0; side < player_count; ++side) {
             int x = panel_x(side);
             int width = panel_width();
-            card(x, 220, width, 310);
-            label(names[side], x + 13, 233, width - 26, 31, theme::Text::Heading, PlayerInk[side], DT_SINGLELINE | DT_END_ELLIPSIS);
-            card(x + 13, 264, 96, 25, PlayerTint[side], CLR_INVALID, 12);
-            label(std::to_wstring(scores[side]) + L" очков", x + 13, 268, 96, 20, theme::Text::Caption, PlayerInk[side], DT_CENTER);
+            card(x, 210, width, 331);
+            label(names[side], x + 13, 216, width - 26, 31, theme::Text::Heading, PlayerInk[side], DT_SINGLELINE | DT_END_ELLIPSIS);
+            card(x + 13, 247, 96, 25, PlayerTint[side], CLR_INVALID, 12);
+            label(std::to_wstring(scores[side]) + L" очков", x + 13, 251, 96, 20, theme::Text::Caption, PlayerInk[side], DT_CENTER);
             auto text = review ? (answers[side] < 0 ? L"Время вышло" : answers[side] == q.correct ? L"Верно · +100" : L"✕ Неправильно")
                                : L"Выбирайте ответ";
             const bool wrong = review && answers[side] >= 0 && answers[side] != q.correct;
-            status[side] = label(text, x + 13, 293, width - 26, 21,
+            status[side] = label(text, x + 13, 276, width - 26, 21,
                                  wrong ? theme::Text::Strong : theme::Text::Caption,
                                  wrong ? theme::Error : theme::Muted);
             for (int n = 0; n < 4; ++n) {
                 std::wstring caption = std::wstring(1, Keys[side][n]) + L"   " + q.choices[n];
                 if (review && n == q.correct) caption = L"✓  " + caption;
                 else if (review && n == answers[side]) caption = L"×  " + caption;
-                buttons[side][n] = button(caption, Answer + side * 4 + n, x + 12, 315 + n * 51, width - 24, 47);
+                buttons[side][n] = button(caption, Answer + side * 4 + n, x + 12, 298 + n * (AnswerHeight + 4), width - 24, AnswerHeight);
             }
         }
         if (review) {
@@ -722,7 +767,7 @@ struct App {
                    Next, 566, 551, 266, 43);
         } else {
             label(L"Xbox: A, B, X, Y — варианты по порядку", 49, 561, 510, 24,
-                  theme::Text::Caption, theme::Muted);
+                  theme::Text::Caption, theme::Muted, DT_LEFT, theme::White);
             fullscreen_button(551);
             tick();
         }
@@ -819,6 +864,10 @@ struct App {
     bool key(WPARAM vk, LPARAM flags) {
         if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return false;
         bool repeat = (flags & (1L << 30)) != 0;
+        if (vk == VK_F9) {
+            if (!repeat) toggle_theme();
+            return true;
+        }
         if (vk == VK_F11 || (fullscreen && vk == VK_ESCAPE)) {
             if (!repeat) toggle_fullscreen();
             return true;
@@ -850,6 +899,7 @@ struct App {
         case Save: save_question(); break;
         case Import: import_questions(); break;
         case Next: next(); break;
+        case ToggleTheme: toggle_theme(); break;
         case Fullscreen: toggle_fullscreen(); break;
         case Back:
         case Again: setup(); break;
@@ -979,10 +1029,12 @@ int self_test(HINSTANCE instance) {
     auto folder = std::filesystem::temp_directory_path() / (L"tupilka-test-" + std::to_wstring(GetCurrentProcessId()));
     App app(instance, folder / L"questions.tsv", true);
     make_window(app);
-    if (app.bank.size() != 946) return 2;
+    if (app.bank.size() != 956) return 2;
     std::set<std::wstring> built_in_topics;
     for (const auto& question : app.bank) built_in_topics.insert(question.category);
-    if (built_in_topics.size() != 31 || !built_in_topics.contains(L"Вопросы для нежных дам") ||
+    if (built_in_topics.size() != 32 || built_in_topics.contains(L"IT для всех") ||
+        !built_in_topics.contains(L"IT · Системы, сети и безопасность") ||
+        !built_in_topics.contains(L"IT · Разработка и технологии") || !built_in_topics.contains(L"Вопросы для нежных дам") ||
         !built_in_topics.contains(L"Новый год") || !built_in_topics.contains(L"Рождество")) return 2;
     for (const auto& topic : built_in_topics) {
         app.topic_selection = {topic};
@@ -992,9 +1044,33 @@ int self_test(HINSTANCE instance) {
             if (question.category != topic) return 30;
             distinct.insert(question.prompt);
         }
-        if (distinct.size() != 30) return 31;
+        if (distinct.size() != (topic.starts_with(L"IT · ") ? 20u : 30u)) return 31;
     }
+    app.topic_selection = {L"IT · Системы, сети и безопасность", L"IT · Разработка и технологии"};
+    app.build_match();
+    if (app.match.size() != 40) return 39;
+    app.player_count = MaxPlayers;
+    auto dc = GetDC(app.window);
+    RECT bounds{0, 0, app.assets.pixels(app.panel_width() - 46), app.assets.pixels(AnswerHeight)};
+    bool fits = true;
+    for (const auto& q : app.match) {
+        for (const auto& choice : q.choices) {
+            int height = theme::draw_text(dc, app.assets, L"✓  W   " + choice, bounds, theme::Text::Small,
+                                          theme::Ink, DT_CALCRECT | DT_WORDBREAK);
+            if (!height || height > bounds.bottom) fits = false;
+        }
+    }
+    ReleaseDC(app.window, dc);
+    if (!fits) return 40;
+    app.player_count = 2;
     app.topic_selection.clear();
+    if (!app.assets.scene || app.assets.scene->GetLastStatus() != Gdiplus::Ok) return 36;
+    app.command(ToggleTheme);
+    if (!app.winter || !App(instance, app.path, true).winter) return 37;
+    auto surface = CreateCompatibleDC(nullptr);
+    app.paint(surface);
+    DeleteDC(surface);
+    if (app.assets.scene->GetLastStatus() != Gdiplus::Ok) return 41;
     if (!GetClassLongPtrW(app.window, GCLP_HICON) || !GetClassLongPtrW(app.window, GCLP_HICONSM) ||
         !SendMessageW(app.window, WM_GETICON, ICON_BIG, 0) ||
         !SendMessageW(app.window, WM_GETICON, ICON_SMALL, 0)) return 23;
@@ -1092,6 +1168,10 @@ int self_test(HINSTANCE instance) {
         SetWindowTextW(app.length_field, L"37");
         app.start();
         if (app.match.size() != 37 || app.seconds != 7 || app.player_count != count) return 5;
+        auto deadline = app.deadline;
+        bool winter = app.winter;
+        app.key(VK_F9, 0);
+        if (app.winter == winter || app.deadline != deadline || app.page != Page::Playing) return 38;
         auto correct = app.match[0].correct;
         for (int side = 0; side < count; ++side) {
             if (app.page != Page::Playing) return 6;
@@ -1126,6 +1206,7 @@ int self_test(HINSTANCE instance) {
     app.use_gamepad_buttons({GamepadAnswers[app.match[1].correct]}, true);
     if (app.page != Page::Review || app.scores[0] != 100) return 29;
     DestroyWindow(app.window);
+    std::filesystem::remove(app.settings());
     std::filesystem::remove(app.path);
     std::filesystem::remove(folder);
     return 0;
